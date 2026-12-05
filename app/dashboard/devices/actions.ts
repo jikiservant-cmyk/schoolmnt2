@@ -220,6 +220,9 @@ async function validatePushTarget(
   if (!options || typeof options !== 'object') return { error: 'Invalid request.' };
   const category = options.category ?? 'all';
   if (!PUSH_CATEGORIES.includes(category)) return { error: 'Invalid category.' };
+  if (category === 'class' && (!options.classId || String(options.classId).trim() === '')) {
+    return { error: 'Please select a class to push. The device would otherwise receive no class filter and show the wrong names.' };
+  }
 
   let device: any | null = null;
   let schoolName: string | null = null;
@@ -256,6 +259,10 @@ export async function getDevicePushCandidatesAction(options: PushDeviceTargetOpt
     if ('error' in validation) return { error: validation.error };
     if (validation.schoolName) schoolName = validation.schoolName;
 
+    if (category === 'class' && !classId) {
+      return { error: 'Please select a class to push. No class was chosen, so nothing would be sent.' };
+    }
+
     let query = adminClient
       .from('people')
       .select(`
@@ -277,10 +284,7 @@ export async function getDevicePushCandidatesAction(options: PushDeviceTargetOpt
     } else if (category === 'all_students') {
       query = query.eq('role', 'student');
     } else if (category === 'class') {
-      query = query.eq('role', 'student');
-      if (classId) {
-        query = query.eq('class_id', classId);
-      }
+      query = query.eq('role', 'student').eq('class_id', classId);
     }
 
     const { data: people, error } = await query;
@@ -364,15 +368,13 @@ export async function pushUsersToDeviceAction(options: PushDeviceTargetOptions) 
       query = query.eq('role', 'student');
       categoryLabel = 'All Students';
     } else if (category === 'class') {
-      query = query.eq('role', 'student');
-      if (classId) {
-        query = query.eq('class_id', classId);
-        // Class ownership was verified in validatePushTarget
-        targetClassName = validation.cls?.name || 'Selected Class';
-        categoryLabel = `Class "${targetClassName}" Students`;
-      } else {
-        categoryLabel = 'Class Students';
+      if (!classId) {
+        return { error: 'Please select a class before pushing. Refusing to send all students.' };
       }
+      query = query.eq('role', 'student').eq('class_id', classId);
+      // Class ownership was verified in validatePushTarget
+      targetClassName = validation.cls?.name || 'Selected Class';
+      categoryLabel = `Class "${targetClassName}" Students`;
     }
 
     const { data: people, error } = await query;
@@ -510,10 +512,10 @@ export async function autoAssignDevicePinsAction(options: PushDeviceTargetOption
     } else if (category === 'all_students') {
       query = query.eq('role', 'student');
     } else if (category === 'class') {
-      // Same rule as the preview and "push": "class" only ever means students.
-      // (Without a classId this used to apply no filter and give IDs to staff too.)
-      query = query.eq('role', 'student');
-      if (classId) query = query.eq('class_id', classId);
+      if (!classId) {
+        return { error: 'Please select a class before auto-assigning PINs. Refusing to assign to all students.' };
+      }
+      query = query.eq('role', 'student').eq('class_id', classId);
     }
 
     const { data: unassignedPeople, error: fetchErr } = await query;
