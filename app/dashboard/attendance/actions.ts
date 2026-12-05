@@ -8,7 +8,7 @@ import { revalidatePath } from 'next/cache';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { getOwnedPerson } from '@/lib/tenant';
 import { loadSchoolWallet, isMissingTable, legacyBalanceUsable } from '@/lib/payments/wallet';
-import { consumeRateLimit } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync } from '@/lib/security/rate-limit';
 
 async function getEffectiveSchoolId(supabase: any, userId?: string): Promise<string | null> {
   // 1. Try auth_school_id RPC
@@ -178,10 +178,17 @@ export async function recordTeacherAttendance(personId: string, status?: 'presen
     }
 
     const now = new Date();
-    // Default rule: if checking in after 08:30 AM East Africa Time, mark as late unless specified
-    const eatHours = (now.getUTCHours() + 3) % 24;
-    const eatMinutes = now.getUTCMinutes();
-    const isLate = eatHours > 8 || (eatHours === 8 && eatMinutes > 30);
+    // Use per-school late cutoff (schools.settings.late_cutoff), fallback 08:00 via getAttendanceStatusForCheckIn
+    let lateCutoff: string | null = null;
+    try {
+      const admin = createAdminClient();
+      const { data: row } = await admin.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+      const { parseLateCutoff } = await import('@/lib/school-settings');
+      lateCutoff = parseLateCutoff((row as any)?.settings).label;
+    } catch {}
+    const { getAttendanceStatusForCheckIn } = await import('@/lib/attendance-window');
+    // recordTeacherAttendance historically used 08:30; now respects school setting (default 08:00 if unset)
+    const isLate = lateCutoff ? getAttendanceStatusForCheckIn(now, 'Africa/Kampala', lateCutoff) === 'late' : false;
     const finalStatus = status || (isLate ? 'late' : 'present');
 
     const { data, error } = await supabase
@@ -265,7 +272,9 @@ export async function topUpBalance(amount: number, phoneNumber: string) {
     // Each top-up sends a Mobile Money PIN prompt to a phone: cap how often a
     // school can start one (stops prompt-spamming a phone number).
     const maxTopUps = Number(process.env.TOPUP_MAX_PER_10_MIN) > 0 ? Number(process.env.TOPUP_MAX_PER_10_MIN) : 6;
-    const rl = consumeRateLimit(`topup:${schoolId}`, maxTopUps, 10 * 60 * 1000);
+    const rl = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres')
+      ? await consumeRateLimitAsync(`topup:${schoolId}`, maxTopUps, 10 * 60 * 1000)
+      : consumeRateLimit(`topup:${schoolId}`, maxTopUps, 10 * 60 * 1000);
     if (!rl.allowed) {
       return { error: `Too many top-up attempts. Please wait ${Math.ceil(rl.retryAfterSeconds / 60)} minute(s) and try again.` };
     }

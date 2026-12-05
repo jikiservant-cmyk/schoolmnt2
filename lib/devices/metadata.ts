@@ -172,15 +172,12 @@ export function isAuthorizedToken(
     }
   }
 
-  // 2. Direct timing-safe comparison for unhashed legacy secret
+  // 2. Constant-time comparison for unhashed legacy secret — hash to fixed length
+  // so early length check does not leak secret length via timing (L-02 fix).
   try {
-    // Pad or truncate to ensure equal length for timingSafeEqual if needed, 
-    // but easiest is to check length first to prevent Buffer throw.
-    if (cleanProvided.length !== target.length) return false;
-    return crypto.timingSafeEqual(
-      Buffer.from(cleanProvided, 'utf8'),
-      Buffer.from(target, 'utf8')
-    );
+    const a = crypto.createHash('sha256').update(cleanProvided).digest();
+    const b = crypto.createHash('sha256').update(target).digest();
+    return crypto.timingSafeEqual(a, b);
   } catch {
     return cleanProvided === target;
   }
@@ -221,7 +218,8 @@ function matchesSecret(provided: string, stored: string): boolean {
 export function isAuthorizedDevice(
   providedToken: string | null | undefined,
   device: Pick<DeviceRecord, 'serial_number' | 'school_id'> & { device_secret?: string | null; device_secret_hash?: string | null },
-  globalSecret?: string
+  globalSecret?: string,
+  opts?: { allowGlobalFallback?: boolean }
 ): boolean {
   if (!providedToken || !providedToken.trim()) return false;
   const provided = providedToken.trim();
@@ -239,7 +237,14 @@ export function isAuthorizedDevice(
 
   if (perDevice.length === 0) return true;
 
-  const fallbackEnabled = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').toLowerCase() !== 'false';
+  // 10 residual hardening: global fallback OFF by default after sunset; transition until 2027-03-01
+  const fallbackEnabled = opts?.allowGlobalFallback ?? (() => {
+    const raw = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').trim().toLowerCase();
+    if (raw === 'true' || raw === '1' || raw === 'yes') return true;
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    const SUNSET_MS = Date.parse('2027-03-01T00:00:00Z');
+    return Number.isFinite(SUNSET_MS) && Date.now() < SUNSET_MS;
+  })();
   if (fallbackEnabled) {
     console.warn(
       `[Device Auth] Device ${device.serial_number} (school ${device.school_id}) authenticated with the SHARED global secret. ` +

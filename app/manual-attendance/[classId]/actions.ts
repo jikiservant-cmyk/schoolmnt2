@@ -1,7 +1,7 @@
 'use server';
 
 import { checkSchoolAdmin } from '@/lib/auth-guard';
-import { consumeRateLimit, resetRateLimit } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync, resetRateLimit } from '@/lib/security/rate-limit';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { queueNotifications, attendanceSmsKey } from '@/lib/notifications/queue';
 import { 
@@ -70,8 +70,14 @@ async function verifyTeacherPinScoped(
   if (typeof pin !== 'string' || !PIN_RE.test(pin.trim())) return { success: false, error: GENERIC_PIN_ERROR };
 
   // Throttle before doing any expensive work (bcrypt) — per teacher and per operator session.
-  const perTeacher = consumeRateLimit(`pin:teacher:${teacherId}`, MAX_PIN_FAILURES * 2, PIN_LOCK_MS);
-  const perCaller = consumeRateLimit(`pin:caller:${callerId}`, 30, PIN_LOCK_MS);
+  // Use distributed limiter when configured (L-01 fix)
+  const useDistributed = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres');
+  const perTeacher = useDistributed
+    ? await consumeRateLimitAsync(`pin:teacher:${teacherId}`, MAX_PIN_FAILURES * 2, PIN_LOCK_MS)
+    : consumeRateLimit(`pin:teacher:${teacherId}`, MAX_PIN_FAILURES * 2, PIN_LOCK_MS);
+  const perCaller = useDistributed
+    ? await consumeRateLimitAsync(`pin:caller:${callerId}`, 30, PIN_LOCK_MS)
+    : consumeRateLimit(`pin:caller:${callerId}`, 30, PIN_LOCK_MS);
   if (!perTeacher.allowed || !perCaller.allowed) {
     const secs = Math.max(perTeacher.retryAfterSeconds, perCaller.retryAfterSeconds);
     return { success: false, error: `Too many attempts. Locked for ${Math.max(1, Math.ceil(secs / 60))} minute(s).` };
@@ -102,7 +108,7 @@ async function verifyTeacherPinScoped(
     return { success: false, error: GENERIC_PIN_ERROR };
   }
 
-  // 3. Load credentials (tolerate deployments that haven't added lockout columns yet).
+  // 3. Load credentials — canonical columns (10_residual_hardening keeps old/new in sync via trigger)
   let staffUser: { id: string; pin_hash: string | null; failed_attempts?: number | null; locked_until?: string | null } | null = null;
   let hasLockoutColumns = true;
   {
@@ -129,6 +135,19 @@ async function verifyTeacherPinScoped(
     return { success: false, error: GENERIC_PIN_ERROR };
   }
 
+  // Race-safe: DB-level lock check (SELECT ... FOR UPDATE via fn_check_pin_attempt)
+  // Falls back to in-process column check if RPC missing (lab DB without 10)
+  try {
+    const { error: lockErr } = await adminClient.rpc('fn_check_pin_attempt' as any, { p_staff_user_id: staffUser.id } as any);
+    if (lockErr) {
+      if ((lockErr as any).code === 'P0001' || /account_locked/i.test((lockErr as any).message || '')) {
+        const mins = staffUser.locked_until ? Math.ceil((new Date(staffUser.locked_until).getTime() - Date.now()) / 60000) : Math.ceil(PIN_LOCK_MS/60000);
+        return { success: false, error: `Too many attempts. Locked for ${Math.max(1, mins)} minute(s).` };
+      }
+      // ignore other errors → fallback to column check below
+    }
+  } catch { /* fallback */ }
+
   if (staffUser.locked_until && new Date(staffUser.locked_until).getTime() > Date.now()) {
     const mins = Math.ceil((new Date(staffUser.locked_until).getTime() - Date.now()) / 60000);
     return { success: false, error: `Too many attempts. Locked for ${mins} minute(s).` };
@@ -139,16 +158,29 @@ async function verifyTeacherPinScoped(
 
   if (!isMatch) {
     if (hasLockoutColumns) {
-      const newFailures = (staffUser.failed_attempts || 0) + 1;
-      const update: Record<string, unknown> = { failed_attempts: newFailures };
-      if (newFailures >= MAX_PIN_FAILURES) update.locked_until = new Date(Date.now() + PIN_LOCK_MS).toISOString();
-      await adminClient.from('staff_users').update(update).eq('id', staffUser.id);
+      // Prefer DB atomic increment (avoids read-modify-write race) with fallback to direct update
+      let usedDbFn = false;
+      try {
+        const { error: failErr } = await adminClient.rpc('fn_register_pin_failure' as any, { p_staff_user_id: staffUser.id } as any);
+        if (!failErr) usedDbFn = true;
+      } catch {}
+      if (!usedDbFn) {
+        const newFailures = (staffUser.failed_attempts || 0) + 1;
+        const update: Record<string, unknown> = { failed_attempts: newFailures };
+        if (newFailures >= MAX_PIN_FAILURES) update.locked_until = new Date(Date.now() + PIN_LOCK_MS).toISOString();
+        await adminClient.from('staff_users').update(update).eq('id', staffUser.id);
+      }
     }
     return { success: false, error: GENERIC_PIN_ERROR };
   }
 
   if (hasLockoutColumns && (staffUser.failed_attempts || staffUser.locked_until)) {
-    await adminClient.from('staff_users').update({ failed_attempts: 0, locked_until: null }).eq('id', staffUser.id);
+    try {
+      const { error: okErr } = await adminClient.rpc('fn_register_pin_success' as any, { p_staff_user_id: staffUser.id } as any);
+      if (okErr) throw okErr;
+    } catch {
+      await adminClient.from('staff_users').update({ failed_attempts: 0, locked_until: null }).eq('id', staffUser.id);
+    }
   }
   resetRateLimit(`pin:teacher:${teacherId}`);
 
@@ -389,8 +421,15 @@ export async function submitClassAttendance(
     };
   }
 
+  // Per-school late cutoff (settings.late_cutoff) — falls back to 08:00 if school hasn't set it
+  let schoolLateCutoffLabel: string | null = null;
+  try {
+    const { data: sRow } = await adminClient.from('schools').select('settings').eq('id', cls.school_id).maybeSingle();
+    const { parseLateCutoff } = await import('@/lib/school-settings');
+    schoolLateCutoffLabel = parseLateCutoff((sRow as any)?.settings).label;
+  } catch {}
   const attendanceStatus: 'present' | 'late' = attendanceType === 'check_in'
-    ? getAttendanceStatusForCheckIn(now)
+    ? getAttendanceStatusForCheckIn(now, 'Africa/Kampala', schoolLateCutoffLabel || undefined)
     : 'present';
 
   const presentLogs = eligibleStudentIds.map(studentId => ({

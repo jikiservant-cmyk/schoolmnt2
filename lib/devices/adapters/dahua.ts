@@ -7,14 +7,14 @@ export class DahuaIsapiAdapter implements DeviceAdapter {
   readonly protocolFamily = 'Dahua HTTP Event';
   readonly defaultEndpoint = '/api/devices/push';
 
-  buildAuthCheck(req: Request, device: DeviceRecord): boolean {
+  buildAuthCheck(req: Request, device: DeviceRecord, opts?: { allowGlobalFallback?: boolean }): boolean {
     const url = new URL(req.url);
     const providedToken = 
       req.headers.get('x-device-token') ||
       req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
       url.searchParams.get('token');
 
-    return isAuthorizedDevice(providedToken, device);
+    return isAuthorizedDevice(providedToken, device, undefined, opts);
   }
 
   buildHandshakeResponse(device: DeviceRecord): HandshakeResponse {

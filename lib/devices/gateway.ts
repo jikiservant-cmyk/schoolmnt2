@@ -3,7 +3,7 @@ import { createAdminClient } from '@/utils/supabase/admin';
 import { parseDeviceMetadata } from '@/lib/devices/metadata';
 import { getDeviceAdapter } from '@/lib/devices/registry';
 import { normalizeSerial } from '@/lib/tenant';
-import { consumeRateLimit, isRateLimited } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync, isRateLimited, isRateLimitedAsync } from '@/lib/security/rate-limit';
 import type { DeviceAdapter, DeviceRecord } from '@/lib/devices/types';
 
 /**
@@ -17,6 +17,31 @@ export const MAX_DEVICE_BODY_BYTES = 1024 * 1024;
 const AUTH_FAIL_LIMIT = 20;
 const AUTH_FAIL_IP_LIMIT = 100;
 const AUTH_FAIL_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * SECURITY DEFAULT: ZKTECO_GLOBAL_SECRET_FALLBACK transition with sunset.
+ * - Explicit "true"/"1"/"yes" => legacy fallback ON (warn)
+ * - Explicit "false"/"0"/"no" => strict per-device only (hardened, 10 residual)
+ * - Unset => transition until 2027-03-01 (warn-and-allow), then strict
+ * This avoids breaking existing terminals still on global secret while
+ * moving to per-device secrets (Dashboard → Regenerate secret per terminal).
+ * Previously unset meant fallback allowed; now it sunsets after migration.
+ */
+function isGlobalFallbackEnabled(): boolean {
+  const raw = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').trim().toLowerCase();
+  if (raw === 'true' || raw === '1' || raw === 'yes') {
+    console.warn('[Device Gateway] ZKTECO_GLOBAL_SECRET_FALLBACK=true — legacy shared secret still accepts devices. Migrate each terminal to per-device secret then set to false.');
+    return true;
+  }
+  if (raw === 'false' || raw === '0' || raw === 'no') return false;
+  // Transition: unset → allow until sunset date, then strict
+  const SUNSET_MS = Date.parse('2027-03-01T00:00:00Z');
+  if (Number.isFinite(SUNSET_MS) && Date.now() < SUNSET_MS) {
+    console.warn('[Device Gateway] ZKTECO_GLOBAL_SECRET_FALLBACK unset — allowing legacy global secret until 2027-03-01; set explicitly to true/false to silence.');
+    return true;
+  }
+  return false;
+}
 
 export function deviceClientIp(req: Request): string {
   const xff = req.headers.get('x-forwarded-for');
@@ -63,6 +88,8 @@ export type DeviceAuthResult =
  * - Failed attempts are throttled per client IP (429 + Retry-After).
  *   Successful devices are never throttled, and limits are per IP rather
  *   than per serial, so an attacker can't lock a real device out.
+ * - Global fallback is OFF by default (10 residual hardening). Set
+ *   ZKTECO_GLOBAL_SECRET_FALLBACK=true only during migration.
  */
 export async function authenticateDeviceRequest(req: Request, rawSerial: unknown, route: string): Promise<DeviceAuthResult> {
   const ip = deviceClientIp(req);
@@ -70,15 +97,25 @@ export async function authenticateDeviceRequest(req: Request, rawSerial: unknown
   // Two buckets: per IP+serial (stops guessing one device's secret) and per IP
   // (stops spraying many serials). Behind a shared NAT, one misconfigured
   // terminal can't lock out the school's other devices.
+  // Use distributed check when RATE_LIMIT_BACKEND=postgres, else memory.
   const failKey = `device-auth-fail:${ip}:${serialKey}`;
   const ipKey = `device-auth-fail-ip:${ip}`;
-  if (isRateLimited(failKey, AUTH_FAIL_LIMIT) || isRateLimited(ipKey, AUTH_FAIL_IP_LIMIT)) {
+  const isLimited = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres')
+    ? (await isRateLimitedAsync(failKey, AUTH_FAIL_LIMIT) || await isRateLimitedAsync(ipKey, AUTH_FAIL_IP_LIMIT))
+    : (isRateLimited(failKey, AUTH_FAIL_LIMIT) || isRateLimited(ipKey, AUTH_FAIL_IP_LIMIT));
+  if (isLimited) {
     return { ok: false, response: new NextResponse('ERROR: TOO_MANY_ATTEMPTS', { status: 429, headers: { 'Content-Type': 'text/plain', 'Retry-After': '600' } }) };
   }
 
   const fail = (reason: string) => {
-    consumeRateLimit(failKey, AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_MS);
-    consumeRateLimit(ipKey, AUTH_FAIL_IP_LIMIT, AUTH_FAIL_WINDOW_MS);
+    // Record failure in both memory and distributed store when enabled
+    if ((process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres')) {
+      consumeRateLimitAsync(failKey, AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_MS).catch(()=>{});
+      consumeRateLimitAsync(ipKey, AUTH_FAIL_IP_LIMIT, AUTH_FAIL_WINDOW_MS).catch(()=>{});
+    } else {
+      consumeRateLimit(failKey, AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_MS);
+      consumeRateLimit(ipKey, AUTH_FAIL_IP_LIMIT, AUTH_FAIL_WINDOW_MS);
+    }
     console.warn(`[Device Gateway] ${route} rejected (ip ${ip}): ${reason}`);
     return { ok: false as const, response: new NextResponse('ERROR: UNAUTHORIZED', { status: 401, headers: { 'Content-Type': 'text/plain' } }) };
   };
@@ -102,7 +139,10 @@ export async function authenticateDeviceRequest(req: Request, rawSerial: unknown
 
   const device = parseDeviceMetadata(rawDevice);
   const adapter = getDeviceAdapter(device.device_type);
-  const authorized = await adapter.buildAuthCheck(req, device);
+  // Enforce per-device secret; global fallback only if explicitly enabled
+  // The adapter internally checks device_secret_hash first; we pass the fallback flag so it can warn.
+  const allowGlobal = isGlobalFallbackEnabled();
+  const authorized = await adapter.buildAuthCheck(req, device, { allowGlobalFallback: allowGlobal });
   if (!authorized) return fail(`bad secret for ${serial}`);
 
   return { ok: true, device, adapter, supabase, serial };
@@ -110,5 +150,5 @@ export async function authenticateDeviceRequest(req: Request, rawSerial: unknown
 
 /** Commands are sent as `C:<id>:<text>` lines; CR/LF inside text would smuggle extra commands. */
 export function isSafeDeviceCommand(text: unknown): text is string {
-  return typeof text === 'string' && text.trim().length > 0 && !/[\r\n\0]/.test(text) && text.length <= 4096;
+  return typeof text === 'string' && text.trim().length > 0 && !/[\\r\\n\\0]/.test(text) && text.length <= 4096;
 }

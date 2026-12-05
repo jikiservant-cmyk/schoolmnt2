@@ -21,7 +21,15 @@ export interface ProcessEventsResult {
 const MAX_EVENTS_PER_BATCH = 2000;
 const DEFAULT_ATTENDANCE_DUPLICATE_WINDOW_SECONDS = 120;
 
-function attendanceDuplicateWindowMs(): number {
+function attendanceDuplicateWindowMs(schoolSettings?: any): number {
+  // Per-school setting wins, else env, else default 120s
+  if (schoolSettings && typeof schoolSettings === 'object') {
+    const { parseAttendanceCooldown } = require('@/lib/school-settings');
+    try {
+      const sc = parseAttendanceCooldown(schoolSettings);
+      return sc * 1000;
+    } catch {}
+  }
   const configured = process.env.ATTENDANCE_DUPLICATE_WINDOW_SECONDS;
   const parsed = configured == null || configured.trim() === ''
     ? DEFAULT_ATTENDANCE_DUPLICATE_WINDOW_SECONDS
@@ -172,11 +180,21 @@ export async function processAttendanceEvents(
     return result;
   }
 
-  // 3. Deduplicate real instants in a configurable window. Processing oldest
-  // first preserves the first thumb in a batch, and adding every kept punch to
-  // knownPunches also catches repeats inside that same upload.
+  // 3. Deduplicate: cooldown window (e.g. 120s) + once-per-day per type.
+  //    - Cooldown catches accidental double/triple taps: same person + same direction within N seconds → ignore 2nd/3rd.
+  //    - Once-per-day catches taps hours apart same day: one check_in + one check_out per EAT day max.
+  //    Processing oldest first preserves the first thumb in a batch, and adding every kept punch to
+  //    knownPunches also catches repeats inside that same upload.
   matchedList.sort((a, b) => a.logDate.getTime() - b.logDate.getTime());
-  const duplicateWindowMs = attendanceDuplicateWindowMs();
+
+  // Fetch school settings early so cooldown + late cutoff + once-per-day all use school rule
+  let schoolSettings: any = null;
+  try {
+    const { data: sRow } = await supabase.from('schools').select('settings').eq('id', device.school_id).maybeSingle();
+    schoolSettings = (sRow as any)?.settings || null;
+  } catch {}
+
+  const duplicateWindowMs = attendanceDuplicateWindowMs(schoolSettings);
   const earliestMs = matchedList[0].logDate.getTime();
   const latestMs = matchedList[matchedList.length - 1].logDate.getTime();
   const earliestIso = new Date(earliestMs - duplicateWindowMs).toISOString();
@@ -201,8 +219,6 @@ export async function processAttendanceEvents(
   }
 
   if (existingLogsError) {
-    // This is a best-effort optimization. The unique database index still
-    // rejects exact duplicate device punches if the lookup is unavailable.
     const message = existingLogsError instanceof Error
       ? existingLogsError.message
       : (existingLogsError as { message?: string } | null)?.message || String(existingLogsError);
@@ -215,10 +231,83 @@ export async function processAttendanceEvents(
       occurred_at: log.occurred_at
     }));
 
-  // 4. Resolve School/Device Late Cutoff and TimeZone configuration
+  // Once-per-day guard: one check_in + one check_out per person per EAT day (school setting, default on)
+  let oncePerDay = true;
+  try {
+    const { parseAttendanceOncePerDay } = await import('@/lib/school-settings');
+    oncePerDay = parseAttendanceOncePerDay(schoolSettings);
+  } catch {}
+  let dayExistingLogs: any[] = [];
+  if (oncePerDay && matchedList.length > 0) {
+    try {
+      const { getEatTodayRange } = await import('@/lib/attendance-window');
+      // Build union range covering all EAT days in this batch (usually 1 day, rarely 2 if batch crosses midnight)
+      const eatDates = Array.from(new Set(matchedList.map(m => {
+        const { dateStr } = getEatTodayRange(m.logDate, device.config?.timeZone || 'Africa/Kampala');
+        return dateStr;
+      })));
+      let minIso: string | null = null, maxIso: string | null = null;
+      for (const d of eatDates) {
+        const { startIso, endIso } = getEatTodayRange(new Date(d + 'T12:00:00+03:00'), device.config?.timeZone || 'Africa/Kampala');
+        if (!minIso || startIso < minIso) minIso = startIso;
+        if (!maxIso || endIso > maxIso) maxIso = endIso;
+      }
+      if (minIso && maxIso) {
+        const { data } = await supabase
+          .from('attendance_logs')
+          .select('person_id, attendance_type, occurred_at')
+          .eq('school_id', device.school_id)
+          .in('person_id', personIds)
+          .gte('occurred_at', minIso)
+          .lte('occurred_at', maxIso);
+        dayExistingLogs = data || [];
+      }
+    } catch {}
+  }
+  const dayKeyFmt = (d: Date) => {
+    try {
+      const { getEatTodayRange } = require('@/lib/attendance-window');
+      return getEatTodayRange(d, device.config?.timeZone || 'Africa/Kampala').dateStr;
+    } catch { return d.toISOString().slice(0,10); }
+  };
+  const knownDayKeys = new Set<string>();
+  for (const l of dayExistingLogs) {
+    try { knownDayKeys.add(`${l.person_id}|${l.attendance_type}|${dayKeyFmt(new Date(l.occurred_at))}`); } catch {}
+  }
+
+  // 4. Resolve late cutoff + switchover from school (live DB uses school_settings.afternoon_switchover_time 13:00 to decide in/out)
   const timeZone = device.config?.timeZone || 'Africa/Kampala';
-  const lateCutoffHour = device.config?.lateCutoffHour ?? 8;
-  const lateCutoffMinute = device.config?.lateCutoffMinute ?? 0;
+  let lateCutoffHour = device.config?.lateCutoffHour;
+  let lateCutoffMinute = device.config?.lateCutoffMinute;
+  if (!Number.isFinite(lateCutoffHour) || !Number.isFinite(lateCutoffMinute)) {
+    try {
+      const { parseLateCutoff } = await import('@/lib/school-settings');
+      const parsed = parseLateCutoff(schoolSettings);
+      lateCutoffHour = parsed.hour;
+      lateCutoffMinute = parsed.minute;
+    } catch {
+      lateCutoffHour = 8 as number;
+      lateCutoffMinute = 0 as number;
+    }
+  }
+  // Afternoon switchover: before 13:00 = check_in, after = check_out (matches DB trigger school.set_attendance_daily_slot)
+  let switchover = '13:00';
+  let switchoverMinutes = 13 * 60;
+  try {
+    const { parseAfternoonSwitchover } = await import('@/lib/school-settings');
+    // Fetch dedicated school_settings row if exists (live DB has it)
+    let ssRow: any = null;
+    try {
+      const { data } = await supabase.from('school_settings').select('afternoon_switchover_time').eq('school_id', device.school_id).maybeSingle();
+      ssRow = data;
+    } catch {}
+    switchover = parseAfternoonSwitchover(schoolSettings, ssRow);
+    const [sh, sm] = switchover.split(':').map(Number);
+    switchoverMinutes = sh * 60 + sm;
+  } catch {}
+  // Narrow for strict TS: both are now numbers
+  const cutoffHour: number = lateCutoffHour as number;
+  const cutoffMinute: number = lateCutoffMinute as number;
 
   const localTimeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -233,19 +322,40 @@ export async function processAttendanceEvents(
   const nowIso = new Date().toISOString();
 
   for (const item of matchedList) {
+    // Resolve what DB will store: attendance_type is time-based, not device's raw status (trigger school.set_attendance_daily_slot)
+    // This must match DB: before switchover (default 13:00) = check_in, after = check_out
+    let expectedType: 'check_in' | 'check_out' = 'check_in';
+    try {
+      const parts = localTimeFormatter.formatToParts(item.logDate);
+      const h = parseInt(parts.find(p => p.type === 'hour')?.value || '0', 10);
+      const m = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10);
+      const mins = h * 60 + m;
+      expectedType = mins >= switchoverMinutes ? 'check_out' : 'check_in';
+    } catch { expectedType = item.event.event_type; }
+
+    // Two guards: (a) cooldown window (same type within N seconds) + (b) once per day per type
     const incomingMs = new Date(item.isoString).getTime();
+    // (b) once per day: one check_in + one check_out per EAT day max (matches DB unique index attendance_logs_one_in_one_out_per_day)
+    if (oncePerDay) {
+      const dayKey = `${item.person.id}|${expectedType}|${dayKeyFmt(item.logDate)}`;
+      if (knownDayKeys.has(dayKey)) {
+        result.skippedDuplicates++;
+        continue;
+      }
+    }
+    // (a) cooldown: same person within N seconds (default 120s; school can set 0..3600)
+    // Use expectedType for dedup so triple-tap that firmware flips check_in→check_out is still suppressed
     const duplicate = knownPunches.some((known) => {
       if (known.person_id !== item.person.id) return false;
-      // Check-in and check-out are separate attendance actions and must never
-      // be collapsed into one another.
-      if (known.attendance_type !== item.event.event_type) return false;
-
+      const isSameType = known.attendance_type === expectedType;
       const knownMs = new Date(known.occurred_at).getTime();
       if (!Number.isFinite(knownMs) || !Number.isFinite(incomingMs)) return false;
       const distanceMs = Math.abs(knownMs - incomingMs);
       if (distanceMs === 0) return true;
       if (duplicateWindowMs === 0) return false;
-      return distanceMs < 1000 || distanceMs <= duplicateWindowMs;
+      if (isSameType) return distanceMs < 1000 || distanceMs <= duplicateWindowMs;
+      // Cross-type within 60s = likely same accidental multi-touch
+      return distanceMs <= Math.min(duplicateWindowMs, 60 * 1000);
     });
     if (duplicate) {
       result.skippedDuplicates++;
@@ -253,9 +363,10 @@ export async function processAttendanceEvents(
     }
     knownPunches.push({
       person_id: item.person.id,
-      attendance_type: item.event.event_type,
+      attendance_type: expectedType,
       occurred_at: item.isoString
     });
+    if (oncePerDay) knownDayKeys.add(`${item.person.id}|${expectedType}|${dayKeyFmt(item.logDate)}`);
 
     const deviceLogId = crypto.randomUUID();
 
@@ -279,15 +390,15 @@ export async function processAttendanceEvents(
       processed_at: nowIso
     });
 
-    // Determine status (present vs. late) according to per-school/device cutoff
-    const attendanceType = item.event.event_type;
+    // Determine status (present vs. late) — only check_in can be late
+    const attendanceType = expectedType;
     let isLate = false;
     if (attendanceType === 'check_in') {
       try {
         const parts = localTimeFormatter.formatToParts(item.logDate);
         const localH = parseInt(parts.find(p => p.type === 'hour')?.value || '0', 10);
         const localM = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10);
-        isLate = (localH > lateCutoffHour) || (localH === lateCutoffHour && localM > lateCutoffMinute);
+        isLate = (localH > cutoffHour) || (localH === cutoffHour && localM > cutoffMinute);
       } catch {
         isLate = false;
       }

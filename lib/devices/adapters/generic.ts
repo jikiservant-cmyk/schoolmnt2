@@ -7,7 +7,7 @@ export class GenericWebhookAdapter implements DeviceAdapter {
   readonly protocolFamily = 'Universal JSON Webhook';
   readonly defaultEndpoint = '/api/devices/push';
 
-  buildAuthCheck(req: Request, device: DeviceRecord): boolean {
+  buildAuthCheck(req: Request, device: DeviceRecord, opts?: { allowGlobalFallback?: boolean }): boolean {
     const url = new URL(req.url);
     const providedToken = 
       req.headers.get('x-device-token') ||
@@ -16,7 +16,7 @@ export class GenericWebhookAdapter implements DeviceAdapter {
       url.searchParams.get('token') ||
       url.searchParams.get('api_key');
 
-    return isAuthorizedDevice(providedToken, device);
+    return isAuthorizedDevice(providedToken, device, undefined, opts);
   }
 
   buildHandshakeResponse(device: DeviceRecord): HandshakeResponse {
