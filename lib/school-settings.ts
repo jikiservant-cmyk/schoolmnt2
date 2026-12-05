@@ -80,3 +80,28 @@ export function parseAttendanceOncePerDay(settings: any): boolean {
   if (typeof raw === 'string') return raw.toLowerCase() !== 'false' && raw !== '0';
   return !!raw;
 }
+
+export const DEFAULT_AFTERNOON_SWITCHOVER = '13:00' as const;
+
+export function normalizeSwitchover(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim();
+  if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(v)) return null;
+  const [h, m] = v.split(':').map(n => parseInt(n, 10));
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function parseAfternoonSwitchover(settings: any, schoolSettingsRow?: any): string {
+  // Live DB stores it in school.school_settings.afternoon_switchover_time, but our
+  // app has been using schools.settings jsonb. Support both.
+  const fromJson = settings?.afternoon_switchover_time ?? settings?.afternoonSwitchoverTime ?? null;
+  if (fromJson) {
+    const n = normalizeSwitchover(fromJson);
+    if (n) return n;
+  }
+  if (schoolSettingsRow) {
+    const n = normalizeSwitchover(schoolSettingsRow.afternoon_switchover_time);
+    if (n) return n;
+  }
+  return DEFAULT_AFTERNOON_SWITCHOVER;
+}
