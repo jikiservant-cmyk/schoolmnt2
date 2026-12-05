@@ -15,7 +15,7 @@ function createRandomSecret(): string {
   return `dev_sec_${rand}`;
 }
 
-export default function AddDeviceForm() {
+export default function AddDeviceForm(props?: { defaultLateCutoff?: string }) {
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<boolean>(false);
@@ -208,7 +208,7 @@ export default function AddDeviceForm() {
               id="lateCutoff"
               name="lateCutoff"
               type="time"
-              defaultValue="08:00"
+              defaultValue={props?.defaultLateCutoff || "08:00"}
               className="w-full px-2 py-1.5 bg-meridian-panel-raised border border-meridian-border text-xs rounded font-mono text-meridian-text-1"
             />
           </div>

@@ -31,6 +31,9 @@ export default async function DevicesPage() {
 
   const registeredDevices = (devicesData || []).map(d => parseDeviceMetadata(d));
   const classesList = classesData || [];
+  const { parseLateCutoff } = await import('@/lib/school-settings');
+  const { data: schoolRow } = await supabase.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+  const schoolLateCutoff = parseLateCutoff((schoolRow as any)?.settings).label;
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -89,7 +92,7 @@ export default async function DevicesPage() {
 
         {/* Register Device Form (4 columns) */}
         <div className="lg:col-span-4">
-          <AddDeviceForm />
+          <AddDeviceForm defaultLateCutoff={schoolLateCutoff} />
         </div>
 
       </div>

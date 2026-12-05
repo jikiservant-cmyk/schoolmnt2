@@ -87,12 +87,15 @@ export function isWithinAttendanceSmsWindow(
 /**
  * Determines the status for a morning check-in based on the time in EAT.
  * Rules:
- * - Arriving at or before 08:00 AM EAT -> 'present'
- * - Arriving after 08:00 AM EAT -> 'late'
+ * - Arriving at or before lateCutoff (default 08:00) -> 'present'
+ * - Arriving after lateCutoff -> 'late'
+ *
+ * lateCutoff: "HH:MM" or {hour, minute}. When omitted, defaults to 08:00 for backward compat.
  */
 export function getAttendanceStatusForCheckIn(
   date: Date = new Date(),
-  timeZone: string = 'Africa/Kampala'
+  timeZone: string = 'Africa/Kampala',
+  lateCutoff?: string | { hour: number; minute: number } | null
 ): 'present' | 'late' {
   try {
     const formatter = new Intl.DateTimeFormat('en-US', {
@@ -107,8 +110,19 @@ export function getAttendanceStatusForCheckIn(
     const minute = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10);
     const totalMinutes = hour * 60 + minute;
 
-    // 8:00 AM is 8 * 60 = 480 minutes
-    if (totalMinutes > 480) {
+    let cutoffMinutes = 8 * 60; // default 08:00
+    if (lateCutoff) {
+      if (typeof lateCutoff === 'string') {
+        const m = /^([0-1]?\d|2[0-3]):([0-5]\d)$/.exec(lateCutoff.trim());
+        if (m) cutoffMinutes = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      } else if (typeof lateCutoff === 'object') {
+        const h = (lateCutoff as any).hour;
+        const mi = (lateCutoff as any).minute;
+        if (Number.isFinite(h) && Number.isFinite(mi)) cutoffMinutes = h * 60 + mi;
+      }
+    }
+
+    if (totalMinutes > cutoffMinutes) {
       return 'late';
     }
     return 'present';

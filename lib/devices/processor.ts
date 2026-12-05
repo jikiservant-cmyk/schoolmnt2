@@ -215,10 +215,30 @@ export async function processAttendanceEvents(
       occurred_at: log.occurred_at
     }));
 
-  // 4. Resolve School/Device Late Cutoff and TimeZone configuration
+  // 4. Resolve late cutoff: per-device override wins, else per-school setting, else 08:00 default.
+  //    School admins set this in Dashboard → Settings → Late Arrival Cutoff.
   const timeZone = device.config?.timeZone || 'Africa/Kampala';
-  const lateCutoffHour = device.config?.lateCutoffHour ?? 8;
-  const lateCutoffMinute = device.config?.lateCutoffMinute ?? 0;
+  let lateCutoffHour = device.config?.lateCutoffHour;
+  let lateCutoffMinute = device.config?.lateCutoffMinute;
+  if (!Number.isFinite(lateCutoffHour) || !Number.isFinite(lateCutoffMinute)) {
+    try {
+      const { data: schoolRow } = await supabase
+        .from('schools')
+        .select('settings')
+        .eq('id', device.school_id)
+        .maybeSingle();
+      const { parseLateCutoff } = await import('@/lib/school-settings');
+      const parsed = parseLateCutoff((schoolRow as any)?.settings);
+      lateCutoffHour = parsed.hour;
+      lateCutoffMinute = parsed.minute;
+    } catch {
+      lateCutoffHour = 8 as number;
+      lateCutoffMinute = 0 as number;
+    }
+  }
+  // Narrow for strict TS: both are now numbers
+  const cutoffHour: number = lateCutoffHour as number;
+  const cutoffMinute: number = lateCutoffMinute as number;
 
   const localTimeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -287,7 +307,7 @@ export async function processAttendanceEvents(
         const parts = localTimeFormatter.formatToParts(item.logDate);
         const localH = parseInt(parts.find(p => p.type === 'hour')?.value || '0', 10);
         const localM = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10);
-        isLate = (localH > lateCutoffHour) || (localH === lateCutoffHour && localM > lateCutoffMinute);
+        isLate = (localH > cutoffHour) || (localH === cutoffHour && localM > cutoffMinute);
       } catch {
         isLate = false;
       }

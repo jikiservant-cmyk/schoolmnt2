@@ -53,8 +53,21 @@ export async function addDeviceAction(formData: FormData) {
   const ipAddress = (formData.get('ipAddress') as string) || null;
   const deviceType = ((formData.get('deviceType') as string) || 'zkteco_adms').trim();
   const rawSecret = (formData.get('deviceSecret') as string)?.trim() || null;
-  const lateCutoff = (formData.get('lateCutoff') as string)?.trim() || '08:00';
+  // Late cutoff: per-school default lives in school.schools.settings.late_cutoff.
+  // If the device form omits it (or sends empty), seed from school setting instead of hardcoding 08:00.
+  let lateCutoff = (formData.get('lateCutoff') as string)?.trim() || '';
   const timeZone = (formData.get('timeZone') as string)?.trim() || 'Africa/Kampala';
+  if (!lateCutoff) {
+    try {
+      const { schoolId: sid } = await requireSchoolAdmin();
+      const admin = createAdminClient();
+      const { data: row } = await admin.from('schools').select('settings').eq('id', sid).maybeSingle();
+      const { parseLateCutoff } = await import('@/lib/school-settings');
+      lateCutoff = parseLateCutoff((row as any)?.settings).label;
+    } catch {
+      lateCutoff = '08:00';
+    }
+  }
 
   if (!serialNumber || !serialNumber.trim()) {
     return { error: 'Device Serial Number is required.' };
