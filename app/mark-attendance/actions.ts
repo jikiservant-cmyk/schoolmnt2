@@ -141,6 +141,33 @@ export async function submitClockInAction(deviceUserId: string) {
       attendanceType = 'check_out';
     }
 
+    // Double/triple tap guard: if already checked in today, require cooldown before allowing check_out.
+    // Without this, 3 quick taps become check_in → check_out → “already done” in 2 seconds.
+    if (hasCheckIn && attendanceType === 'check_out') {
+      let cooldownSec = 120;
+      try {
+        const { data: sRow2 } = await adminClient.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+        const { parseAttendanceCooldown } = await import('@/lib/school-settings');
+        cooldownSec = parseAttendanceCooldown((sRow2 as any)?.settings);
+      } catch {}
+      if (cooldownSec > 0) {
+        // Find most recent log time today to measure gap
+        const { data: lastLogs } = await adminClient
+          .from('attendance_logs')
+          .select('occurred_at')
+          .eq('person_id', person.id)
+          .eq('school_id', schoolId)
+          .gte('occurred_at', startIso)
+          .order('occurred_at', { ascending: false })
+          .limit(1);
+        const lastMs = lastLogs?.[0]?.occurred_at ? new Date(lastLogs[0].occurred_at).getTime() : 0;
+        if (lastMs && Date.now() - lastMs < cooldownSec * 1000) {
+          const wait = Math.ceil((cooldownSec * 1000 - (Date.now() - lastMs)) / 1000);
+          return { error: `${person.full_name} just checked IN ${Math.ceil((Date.now()-lastMs)/1000)}s ago. Please wait ${wait}s — accidental double-tap ignored.` };
+        }
+      }
+    }
+
     let lateCutoffForKiosk: string | null = null;
     try {
       const { data: sRow } = await adminClient.from('schools').select('settings').eq('id', schoolId).maybeSingle();

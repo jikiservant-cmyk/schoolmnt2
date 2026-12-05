@@ -21,7 +21,15 @@ export interface ProcessEventsResult {
 const MAX_EVENTS_PER_BATCH = 2000;
 const DEFAULT_ATTENDANCE_DUPLICATE_WINDOW_SECONDS = 120;
 
-function attendanceDuplicateWindowMs(): number {
+function attendanceDuplicateWindowMs(schoolSettings?: any): number {
+  // Per-school setting wins, else env, else default 120s
+  if (schoolSettings && typeof schoolSettings === 'object') {
+    const { parseAttendanceCooldown } = require('@/lib/school-settings');
+    try {
+      const sc = parseAttendanceCooldown(schoolSettings);
+      return sc * 1000;
+    } catch {}
+  }
   const configured = process.env.ATTENDANCE_DUPLICATE_WINDOW_SECONDS;
   const parsed = configured == null || configured.trim() === ''
     ? DEFAULT_ATTENDANCE_DUPLICATE_WINDOW_SECONDS
@@ -172,11 +180,21 @@ export async function processAttendanceEvents(
     return result;
   }
 
-  // 3. Deduplicate real instants in a configurable window. Processing oldest
-  // first preserves the first thumb in a batch, and adding every kept punch to
-  // knownPunches also catches repeats inside that same upload.
+  // 3. Deduplicate: cooldown window (e.g. 120s) + once-per-day per type.
+  //    - Cooldown catches accidental double/triple taps: same person + same direction within N seconds → ignore 2nd/3rd.
+  //    - Once-per-day catches taps hours apart same day: one check_in + one check_out per EAT day max.
+  //    Processing oldest first preserves the first thumb in a batch, and adding every kept punch to
+  //    knownPunches also catches repeats inside that same upload.
   matchedList.sort((a, b) => a.logDate.getTime() - b.logDate.getTime());
-  const duplicateWindowMs = attendanceDuplicateWindowMs();
+
+  // Fetch school settings early so cooldown + late cutoff + once-per-day all use school rule
+  let schoolSettings: any = null;
+  try {
+    const { data: sRow } = await supabase.from('schools').select('settings').eq('id', device.school_id).maybeSingle();
+    schoolSettings = (sRow as any)?.settings || null;
+  } catch {}
+
+  const duplicateWindowMs = attendanceDuplicateWindowMs(schoolSettings);
   const earliestMs = matchedList[0].logDate.getTime();
   const latestMs = matchedList[matchedList.length - 1].logDate.getTime();
   const earliestIso = new Date(earliestMs - duplicateWindowMs).toISOString();
@@ -201,8 +219,6 @@ export async function processAttendanceEvents(
   }
 
   if (existingLogsError) {
-    // This is a best-effort optimization. The unique database index still
-    // rejects exact duplicate device punches if the lookup is unavailable.
     const message = existingLogsError instanceof Error
       ? existingLogsError.message
       : (existingLogsError as { message?: string } | null)?.message || String(existingLogsError);
@@ -215,20 +231,58 @@ export async function processAttendanceEvents(
       occurred_at: log.occurred_at
     }));
 
+  // Once-per-day guard: one check_in + one check_out per person per EAT day (school setting, default on)
+  let oncePerDay = true;
+  try {
+    const { parseAttendanceOncePerDay } = await import('@/lib/school-settings');
+    oncePerDay = parseAttendanceOncePerDay(schoolSettings);
+  } catch {}
+  let dayExistingLogs: any[] = [];
+  if (oncePerDay && matchedList.length > 0) {
+    try {
+      const { getEatTodayRange } = await import('@/lib/attendance-window');
+      // Build union range covering all EAT days in this batch (usually 1 day, rarely 2 if batch crosses midnight)
+      const eatDates = Array.from(new Set(matchedList.map(m => {
+        const { dateStr } = getEatTodayRange(m.logDate, device.config?.timeZone || 'Africa/Kampala');
+        return dateStr;
+      })));
+      let minIso: string | null = null, maxIso: string | null = null;
+      for (const d of eatDates) {
+        const { startIso, endIso } = getEatTodayRange(new Date(d + 'T12:00:00+03:00'), device.config?.timeZone || 'Africa/Kampala');
+        if (!minIso || startIso < minIso) minIso = startIso;
+        if (!maxIso || endIso > maxIso) maxIso = endIso;
+      }
+      if (minIso && maxIso) {
+        const { data } = await supabase
+          .from('attendance_logs')
+          .select('person_id, attendance_type, occurred_at')
+          .eq('school_id', device.school_id)
+          .in('person_id', personIds)
+          .gte('occurred_at', minIso)
+          .lte('occurred_at', maxIso);
+        dayExistingLogs = data || [];
+      }
+    } catch {}
+  }
+  const dayKeyFmt = (d: Date) => {
+    try {
+      const { getEatTodayRange } = require('@/lib/attendance-window');
+      return getEatTodayRange(d, device.config?.timeZone || 'Africa/Kampala').dateStr;
+    } catch { return d.toISOString().slice(0,10); }
+  };
+  const knownDayKeys = new Set<string>();
+  for (const l of dayExistingLogs) {
+    try { knownDayKeys.add(`${l.person_id}|${l.attendance_type}|${dayKeyFmt(new Date(l.occurred_at))}`); } catch {}
+  }
+
   // 4. Resolve late cutoff: per-device override wins, else per-school setting, else 08:00 default.
-  //    School admins set this in Dashboard → Settings → Late Arrival Cutoff.
   const timeZone = device.config?.timeZone || 'Africa/Kampala';
   let lateCutoffHour = device.config?.lateCutoffHour;
   let lateCutoffMinute = device.config?.lateCutoffMinute;
   if (!Number.isFinite(lateCutoffHour) || !Number.isFinite(lateCutoffMinute)) {
     try {
-      const { data: schoolRow } = await supabase
-        .from('schools')
-        .select('settings')
-        .eq('id', device.school_id)
-        .maybeSingle();
       const { parseLateCutoff } = await import('@/lib/school-settings');
-      const parsed = parseLateCutoff((schoolRow as any)?.settings);
+      const parsed = parseLateCutoff(schoolSettings);
       lateCutoffHour = parsed.hour;
       lateCutoffMinute = parsed.minute;
     } catch {
@@ -253,19 +307,31 @@ export async function processAttendanceEvents(
   const nowIso = new Date().toISOString();
 
   for (const item of matchedList) {
+    // Two guards: (a) cooldown window (same type within N seconds) + (b) once per day per type
     const incomingMs = new Date(item.isoString).getTime();
+    // (b) once per day: one check_in + one check_out per EAT day max
+    if (oncePerDay) {
+      const dayKey = `${item.person.id}|${item.event.event_type}|${dayKeyFmt(item.logDate)}`;
+      if (knownDayKeys.has(dayKey)) {
+        result.skippedDuplicates++;
+        continue;
+      }
+    }
+    // (a) cooldown: same person + same direction within N seconds (default 120s; school can set 0..3600)
     const duplicate = knownPunches.some((known) => {
       if (known.person_id !== item.person.id) return false;
-      // Check-in and check-out are separate attendance actions and must never
-      // be collapsed into one another.
-      if (known.attendance_type !== item.event.event_type) return false;
-
+      // A triple-tap often sends check_in, check_in, check_in — but if firmware flips to check_out,
+      // we still want to suppress it: accidental touches within cooldown are duplicates regardless of direction.
+      // Only suppress cross-type if within tight window (< 60s); otherwise allow genuine check_in → check_out hours later.
+      const isSameType = known.attendance_type === item.event.event_type;
       const knownMs = new Date(known.occurred_at).getTime();
       if (!Number.isFinite(knownMs) || !Number.isFinite(incomingMs)) return false;
       const distanceMs = Math.abs(knownMs - incomingMs);
       if (distanceMs === 0) return true;
       if (duplicateWindowMs === 0) return false;
-      return distanceMs < 1000 || distanceMs <= duplicateWindowMs;
+      if (isSameType) return distanceMs < 1000 || distanceMs <= duplicateWindowMs;
+      // Cross-type within 60s = likely same accidental multi-touch, not a real in/out
+      return distanceMs <= Math.min(duplicateWindowMs, 60 * 1000);
     });
     if (duplicate) {
       result.skippedDuplicates++;
@@ -276,6 +342,7 @@ export async function processAttendanceEvents(
       attendance_type: item.event.event_type,
       occurred_at: item.isoString
     });
+    if (oncePerDay) knownDayKeys.add(`${item.person.id}|${item.event.event_type}|${dayKeyFmt(item.logDate)}`);
 
     const deviceLogId = crypto.randomUUID();
 

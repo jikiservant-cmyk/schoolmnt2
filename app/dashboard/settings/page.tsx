@@ -1,5 +1,5 @@
 import { createClient } from '@/utils/supabase/server';
-import { parseLateCutoff } from '@/lib/school-settings';
+import { parseLateCutoff, parseAttendanceCooldown, parseAttendanceOncePerDay } from '@/lib/school-settings';
 import SettingsForm from './SettingsForm';
 import Link from 'next/link';
 import { ArrowLeft, Settings } from 'lucide-react';
@@ -13,6 +13,8 @@ export default async function SettingsPage() {
 
   const { data: school } = await supabase.from('schools').select('id, name, settings').eq('id', schoolId).maybeSingle();
   const cutoff = parseLateCutoff((school as any)?.settings);
+  const cooldown = parseAttendanceCooldown((school as any)?.settings);
+  const oncePerDay = parseAttendanceOncePerDay((school as any)?.settings);
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -31,8 +33,8 @@ export default async function SettingsPage() {
 
       <div className="bg-meridian-panel border border-meridian-border rounded-2xl p-6">
         <h2 className="font-medium text-meridian-text-1">Attendance</h2>
-        <p className="text-xs font-mono text-meridian-text-3 mt-1 mb-4">Every school sets its own late arrival rule.</p>
-        <SettingsForm initialLateCutoff={cutoff.label} schoolName={school?.name || 'your school'} />
+        <p className="text-xs font-mono text-meridian-text-3 mt-1 mb-4">Every school sets its own rules — late cutoff + double-tap guard.</p>
+        <SettingsForm initialLateCutoff={cutoff.label} initialCooldown={cooldown} initialOncePerDay={oncePerDay} schoolName={school?.name || 'your school'} />
       </div>
 
       <div className="text-[11px] font-mono text-meridian-text-3">

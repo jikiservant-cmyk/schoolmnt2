@@ -48,3 +48,35 @@ export function parseLateCutoff(settings: any): LateCutoff {
 export function lateCutoffToMinutes(c: LateCutoff): number {
   return c.hour * 60 + c.minute;
 }
+
+/**
+ * Cooldown between two punches of the same person (seconds).
+ * Prevents accidental double/triple taps from creating multiple logs.
+ * Stored as schools.settings.attendance_cooldown_seconds (default 120s = 2 min).
+ * Also used for kiosk/manual: once per day per type is the ultimate guard.
+ */
+export const DEFAULT_ATTENDANCE_COOLDOWN_SECONDS = 120;
+
+export function parseAttendanceCooldown(settings: any): number {
+  if (!settings || typeof settings !== 'object') return DEFAULT_ATTENDANCE_COOLDOWN_SECONDS;
+  const raw = settings.attendance_cooldown_seconds ?? settings.attendanceCooldownSeconds ?? settings.cooldown_seconds ?? null;
+  if (raw == null || raw === '') return DEFAULT_ATTENDANCE_COOLDOWN_SECONDS;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_ATTENDANCE_COOLDOWN_SECONDS;
+  // Clamp 0..3600 (0 = disable cooldown, max 1 hour)
+  return Math.trunc(Math.max(0, Math.min(3600, n)));
+}
+
+/**
+ * Whether to enforce one check_in + one check_out per person per EAT day.
+ * Default true — double taps same day same type are ignored.
+ * Stored as schools.settings.attendance_once_per_day (default true).
+ */
+export function parseAttendanceOncePerDay(settings: any): boolean {
+  if (!settings || typeof settings !== 'object') return true;
+  const raw = settings.attendance_once_per_day ?? settings.attendanceOncePerDay ?? null;
+  if (raw == null) return true;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') return raw.toLowerCase() !== 'false' && raw !== '0';
+  return !!raw;
+}
