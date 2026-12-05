@@ -172,15 +172,12 @@ export function isAuthorizedToken(
     }
   }
 
-  // 2. Direct timing-safe comparison for unhashed legacy secret
+  // 2. Constant-time comparison for unhashed legacy secret — hash to fixed length
+  // so early length check does not leak secret length via timing (L-02 fix).
   try {
-    // Pad or truncate to ensure equal length for timingSafeEqual if needed, 
-    // but easiest is to check length first to prevent Buffer throw.
-    if (cleanProvided.length !== target.length) return false;
-    return crypto.timingSafeEqual(
-      Buffer.from(cleanProvided, 'utf8'),
-      Buffer.from(target, 'utf8')
-    );
+    const a = crypto.createHash('sha256').update(cleanProvided).digest();
+    const b = crypto.createHash('sha256').update(target).digest();
+    return crypto.timingSafeEqual(a, b);
   } catch {
     return cleanProvided === target;
   }

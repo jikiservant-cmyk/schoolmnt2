@@ -1,7 +1,7 @@
 'use server';
 
 import { checkSchoolAdmin } from '@/lib/auth-guard';
-import { consumeRateLimit, resetRateLimit } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync, resetRateLimit } from '@/lib/security/rate-limit';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { queueNotifications, attendanceSmsKey } from '@/lib/notifications/queue';
 import { 
@@ -70,8 +70,14 @@ async function verifyTeacherPinScoped(
   if (typeof pin !== 'string' || !PIN_RE.test(pin.trim())) return { success: false, error: GENERIC_PIN_ERROR };
 
   // Throttle before doing any expensive work (bcrypt) — per teacher and per operator session.
-  const perTeacher = consumeRateLimit(`pin:teacher:${teacherId}`, MAX_PIN_FAILURES * 2, PIN_LOCK_MS);
-  const perCaller = consumeRateLimit(`pin:caller:${callerId}`, 30, PIN_LOCK_MS);
+  // Use distributed limiter when configured (L-01 fix)
+  const useDistributed = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres');
+  const perTeacher = useDistributed
+    ? await consumeRateLimitAsync(`pin:teacher:${teacherId}`, MAX_PIN_FAILURES * 2, PIN_LOCK_MS)
+    : consumeRateLimit(`pin:teacher:${teacherId}`, MAX_PIN_FAILURES * 2, PIN_LOCK_MS);
+  const perCaller = useDistributed
+    ? await consumeRateLimitAsync(`pin:caller:${callerId}`, 30, PIN_LOCK_MS)
+    : consumeRateLimit(`pin:caller:${callerId}`, 30, PIN_LOCK_MS);
   if (!perTeacher.allowed || !perCaller.allowed) {
     const secs = Math.max(perTeacher.retryAfterSeconds, perCaller.retryAfterSeconds);
     return { success: false, error: `Too many attempts. Locked for ${Math.max(1, Math.ceil(secs / 60))} minute(s).` };

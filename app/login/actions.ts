@@ -3,7 +3,7 @@
 import { createClient } from '@/utils/supabase/server';
 import { createPublicAdminClient } from '@/utils/supabase/admin';
 import { redirect } from 'next/navigation';
-import { consumeRateLimit, resetRateLimit } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync, resetRateLimit } from '@/lib/security/rate-limit';
 import { constantDelay, getClientIp, getFormString, normalizeEmail } from '@/lib/security/request';
 
 // Brute-force / credential-stuffing limits
@@ -30,11 +30,19 @@ export async function loginAction(formData: FormData) {
   }
 
   const ip = await getClientIp();
-  const checks = [
-    consumeRateLimit(`login:acct:${email}:${ip}`, PER_ACCOUNT_LIMIT, PER_ACCOUNT_WINDOW_MS),
-    consumeRateLimit(`login:email:${email}`, PER_EMAIL_LIMIT, PER_EMAIL_WINDOW_MS),
-    consumeRateLimit(`login:ip:${ip}`, PER_IP_LIMIT, PER_IP_WINDOW_MS),
-  ];
+  // Use distributed limiter when RATE_LIMIT_BACKEND=postgres (fix L-01: N× bypass on multi-replica)
+  const useDistributed = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres');
+  const checks = useDistributed
+    ? await Promise.all([
+        consumeRateLimitAsync(`login:acct:${email}:${ip}`, PER_ACCOUNT_LIMIT, PER_ACCOUNT_WINDOW_MS),
+        consumeRateLimitAsync(`login:email:${email}`, PER_EMAIL_LIMIT, PER_EMAIL_WINDOW_MS),
+        consumeRateLimitAsync(`login:ip:${ip}`, PER_IP_LIMIT, PER_IP_WINDOW_MS),
+      ])
+    : [
+        consumeRateLimit(`login:acct:${email}:${ip}`, PER_ACCOUNT_LIMIT, PER_ACCOUNT_WINDOW_MS),
+        consumeRateLimit(`login:email:${email}`, PER_EMAIL_LIMIT, PER_EMAIL_WINDOW_MS),
+        consumeRateLimit(`login:ip:${ip}`, PER_IP_LIMIT, PER_IP_WINDOW_MS),
+      ];
   const blocked = checks.find((c) => !c.allowed);
   if (blocked) {
     const mins = Math.max(1, Math.ceil(blocked.retryAfterSeconds / 60));

@@ -8,7 +8,7 @@ import { revalidatePath } from 'next/cache';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { getOwnedPerson } from '@/lib/tenant';
 import { loadSchoolWallet, isMissingTable, legacyBalanceUsable } from '@/lib/payments/wallet';
-import { consumeRateLimit } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync } from '@/lib/security/rate-limit';
 
 async function getEffectiveSchoolId(supabase: any, userId?: string): Promise<string | null> {
   // 1. Try auth_school_id RPC
@@ -265,7 +265,9 @@ export async function topUpBalance(amount: number, phoneNumber: string) {
     // Each top-up sends a Mobile Money PIN prompt to a phone: cap how often a
     // school can start one (stops prompt-spamming a phone number).
     const maxTopUps = Number(process.env.TOPUP_MAX_PER_10_MIN) > 0 ? Number(process.env.TOPUP_MAX_PER_10_MIN) : 6;
-    const rl = consumeRateLimit(`topup:${schoolId}`, maxTopUps, 10 * 60 * 1000);
+    const rl = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres')
+      ? await consumeRateLimitAsync(`topup:${schoolId}`, maxTopUps, 10 * 60 * 1000)
+      : consumeRateLimit(`topup:${schoolId}`, maxTopUps, 10 * 60 * 1000);
     if (!rl.allowed) {
       return { error: `Too many top-up attempts. Please wait ${Math.ceil(rl.retryAfterSeconds / 60)} minute(s) and try again.` };
     }

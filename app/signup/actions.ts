@@ -4,7 +4,7 @@ import { createClient } from '@/utils/supabase/server';
 import { createPublicAdminClient } from '@/utils/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { consumeRateLimit } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync } from '@/lib/security/rate-limit';
 import { constantDelay, getClientIp, getFormString, normalizeEmail } from '@/lib/security/request';
 
 const SIGNUP_IP_LIMIT = 5;
@@ -43,7 +43,9 @@ export async function signupAction(formData: FormData) {
   if (pwError) return { error: pwError };
 
   const ip = await getClientIp();
-  const rl = consumeRateLimit(`signup:ip:${ip}`, SIGNUP_IP_LIMIT, SIGNUP_IP_WINDOW_MS);
+  const rl = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres')
+    ? await consumeRateLimitAsync(`signup:ip:${ip}`, SIGNUP_IP_LIMIT, SIGNUP_IP_WINDOW_MS)
+    : consumeRateLimit(`signup:ip:${ip}`, SIGNUP_IP_LIMIT, SIGNUP_IP_WINDOW_MS);
   if (!rl.allowed) {
     return { error: 'Too many registration attempts. Please try again later.' };
   }
