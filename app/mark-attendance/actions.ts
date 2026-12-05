@@ -141,7 +141,13 @@ export async function submitClockInAction(deviceUserId: string) {
       attendanceType = 'check_out';
     }
 
-    const calculatedStatus = attendanceType === 'check_in' ? getAttendanceStatusForCheckIn(now) : 'present';
+    let lateCutoffForKiosk: string | null = null;
+    try {
+      const { data: sRow } = await adminClient.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+      const { parseLateCutoff } = await import('@/lib/school-settings');
+      lateCutoffForKiosk = parseLateCutoff((sRow as any)?.settings).label;
+    } catch {}
+    const calculatedStatus = attendanceType === 'check_in' ? getAttendanceStatusForCheckIn(now, 'Africa/Kampala', lateCutoffForKiosk || undefined) : 'present';
 
     // Resolve class name for snapshots
     let classNameAtTime: string | null = null;

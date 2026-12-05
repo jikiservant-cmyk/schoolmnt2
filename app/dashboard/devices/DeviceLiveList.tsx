@@ -69,11 +69,12 @@ interface ClassItem {
 interface Props {
   devices: DeviceItem[];
   classes?: ClassItem[];
+  schoolLateCutoff?: string;
 }
 
 type PushCategory = 'teachers' | 'support_staff' | 'class' | 'all_students' | 'all';
 
-export default function DeviceLiveList({ devices, classes = [] }: Props) {
+export default function DeviceLiveList({ devices, classes = [], schoolLateCutoff = '08:00' }: Props) {
   const router = useRouter();
   const [now, setNow] = useState<number | null>(null);
   const [syncStatus, setSyncStatus] = useState<{ msg: string; isError?: boolean; details?: string[] } | null>(null);
@@ -379,8 +380,16 @@ export default function DeviceLiveList({ devices, classes = [] }: Props) {
         };
         const secretToken = dev.device_secret || 'dev_sec_default';
         const isSecretVisible = !!revealedSecrets[dev.id];
-        const lateH = dev.config?.lateCutoffHour ?? 8;
-        const lateM = dev.config?.lateCutoffMinute ?? 0;
+        // Per-school fallback: device override wins, else school Settings → Late Cutoff
+        let lateH: number, lateM: number;
+        if (Number.isFinite(dev.config?.lateCutoffHour) && Number.isFinite(dev.config?.lateCutoffMinute)) {
+          lateH = dev.config!.lateCutoffHour!;
+          lateM = dev.config!.lateCutoffMinute!;
+        } else {
+          const m = /^([0-1]?\d|2[0-3]):([0-5]\d)$/.exec(schoolLateCutoff || '08:00');
+          lateH = m ? parseInt(m[1], 10) : 8;
+          lateM = m ? parseInt(m[2], 10) : 0;
+        }
         const lateCutoffDisplay = `${String(lateH).padStart(2, '0')}:${String(lateM).padStart(2, '0')}`;
         const tzDisplay = dev.config?.timeZone || 'Africa/Kampala';
         const pushEndpoint = dev.device_type === 'zkteco_adms' ? '/iclock/cdata' : `/api/devices/push?sn=${dev.serial_number}`;

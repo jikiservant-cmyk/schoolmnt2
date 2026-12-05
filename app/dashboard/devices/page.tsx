@@ -81,6 +81,7 @@ export default async function DevicesPage() {
             <DeviceLiveList 
               devices={registeredDevices as any} 
               classes={classesList}
+              schoolLateCutoff={schoolLateCutoff}
             />
 
             <div className="mt-8 pt-4 border-t border-meridian-border/60 text-xs text-meridian-text-3 flex items-center gap-2">

@@ -421,8 +421,15 @@ export async function submitClassAttendance(
     };
   }
 
+  // Per-school late cutoff (settings.late_cutoff) — falls back to 08:00 if school hasn't set it
+  let schoolLateCutoffLabel: string | null = null;
+  try {
+    const { data: sRow } = await adminClient.from('schools').select('settings').eq('id', cls.school_id).maybeSingle();
+    const { parseLateCutoff } = await import('@/lib/school-settings');
+    schoolLateCutoffLabel = parseLateCutoff((sRow as any)?.settings).label;
+  } catch {}
   const attendanceStatus: 'present' | 'late' = attendanceType === 'check_in'
-    ? getAttendanceStatusForCheckIn(now)
+    ? getAttendanceStatusForCheckIn(now, 'Africa/Kampala', schoolLateCutoffLabel || undefined)
     : 'present';
 
   const presentLogs = eligibleStudentIds.map(studentId => ({
