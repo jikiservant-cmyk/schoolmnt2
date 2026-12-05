@@ -1,4 +1,5 @@
 import { createClient } from '@/utils/supabase/server';
+import { checkSchoolAdmin } from '@/lib/auth-guard';
 import DashboardClient from './DashboardClient';
 import { getEATDayRange, getEATDateKey, formatEATDate } from '@/lib/eat-time';
 
@@ -59,7 +60,6 @@ export default async function DashboardPage() {
     // This matches the RLS resolver and does not trust user_metadata or staff_users fallback directly.
     // Fallback via staff_users is kept only for backwards compat when RPC is unavailable (older DB),
     // but always validated against is_school_admin() (see 10_residual_hardening school schema).
-    const { checkSchoolAdmin } = await import('@/lib/auth-guard');
     const adminCheck = await checkSchoolAdmin();
     if (!adminCheck.ok) throw new Error(adminCheck.reason === 'unauthenticated' ? 'Unauthorized' : 'Tenant context required. Please log in with an assigned school.');
     const { data: { user } } = await supabase.auth.getUser();

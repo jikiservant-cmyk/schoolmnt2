@@ -3,7 +3,7 @@ import { createAdminClient } from '@/utils/supabase/admin';
 import { parseDeviceMetadata } from '@/lib/devices/metadata';
 import { getDeviceAdapter } from '@/lib/devices/registry';
 import { normalizeSerial } from '@/lib/tenant';
-import { consumeRateLimit, isRateLimited } from '@/lib/security/rate-limit';
+import { consumeRateLimit, consumeRateLimitAsync, isRateLimited, isRateLimitedAsync } from '@/lib/security/rate-limit';
 import type { DeviceAdapter, DeviceRecord } from '@/lib/devices/types';
 
 /**
@@ -19,20 +19,28 @@ const AUTH_FAIL_IP_LIMIT = 100;
 const AUTH_FAIL_WINDOW_MS = 10 * 60 * 1000;
 
 /**
- * SECURITY DEFAULT: ZKTECO_GLOBAL_SECRET_FALLBACK must be explicitly "true"
- * to allow the legacy shared secret. Default is strictly per-device secrets
- * (migration 10 residual hardening). Previously unset meant fallback allowed,
- * which let a stolen global secret authenticate any school's devices.
- * Now we require ZKTECO_GLOBAL_SECRET_FALLBACK=true to enable legacy mode,
- * and we log a warning whenever it is on.
+ * SECURITY DEFAULT: ZKTECO_GLOBAL_SECRET_FALLBACK transition with sunset.
+ * - Explicit "true"/"1"/"yes" => legacy fallback ON (warn)
+ * - Explicit "false"/"0"/"no" => strict per-device only (hardened, 10 residual)
+ * - Unset => transition until 2027-03-01 (warn-and-allow), then strict
+ * This avoids breaking existing terminals still on global secret while
+ * moving to per-device secrets (Dashboard → Regenerate secret per terminal).
+ * Previously unset meant fallback allowed; now it sunsets after migration.
  */
 function isGlobalFallbackEnabled(): boolean {
   const raw = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').trim().toLowerCase();
-  const enabled = raw === 'true' || raw === '1' || raw === 'yes';
-  if (enabled) {
+  if (raw === 'true' || raw === '1' || raw === 'yes') {
     console.warn('[Device Gateway] ZKTECO_GLOBAL_SECRET_FALLBACK=true — legacy shared secret still accepts devices. Migrate each terminal to per-device secret then set to false.');
+    return true;
   }
-  return enabled;
+  if (raw === 'false' || raw === '0' || raw === 'no') return false;
+  // Transition: unset → allow until sunset date, then strict
+  const SUNSET_MS = Date.parse('2027-03-01T00:00:00Z');
+  if (Number.isFinite(SUNSET_MS) && Date.now() < SUNSET_MS) {
+    console.warn('[Device Gateway] ZKTECO_GLOBAL_SECRET_FALLBACK unset — allowing legacy global secret until 2027-03-01; set explicitly to true/false to silence.');
+    return true;
+  }
+  return false;
 }
 
 export function deviceClientIp(req: Request): string {
@@ -89,15 +97,25 @@ export async function authenticateDeviceRequest(req: Request, rawSerial: unknown
   // Two buckets: per IP+serial (stops guessing one device's secret) and per IP
   // (stops spraying many serials). Behind a shared NAT, one misconfigured
   // terminal can't lock out the school's other devices.
+  // Use distributed check when RATE_LIMIT_BACKEND=postgres, else memory.
   const failKey = `device-auth-fail:${ip}:${serialKey}`;
   const ipKey = `device-auth-fail-ip:${ip}`;
-  if (isRateLimited(failKey, AUTH_FAIL_LIMIT) || isRateLimited(ipKey, AUTH_FAIL_IP_LIMIT)) {
+  const isLimited = (process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres')
+    ? (await isRateLimitedAsync(failKey, AUTH_FAIL_LIMIT) || await isRateLimitedAsync(ipKey, AUTH_FAIL_IP_LIMIT))
+    : (isRateLimited(failKey, AUTH_FAIL_LIMIT) || isRateLimited(ipKey, AUTH_FAIL_IP_LIMIT));
+  if (isLimited) {
     return { ok: false, response: new NextResponse('ERROR: TOO_MANY_ATTEMPTS', { status: 429, headers: { 'Content-Type': 'text/plain', 'Retry-After': '600' } }) };
   }
 
   const fail = (reason: string) => {
-    consumeRateLimit(failKey, AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_MS);
-    consumeRateLimit(ipKey, AUTH_FAIL_IP_LIMIT, AUTH_FAIL_WINDOW_MS);
+    // Record failure in both memory and distributed store when enabled
+    if ((process.env.RATE_LIMIT_BACKEND || '').toLowerCase().startsWith('postgres')) {
+      consumeRateLimitAsync(failKey, AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_MS).catch(()=>{});
+      consumeRateLimitAsync(ipKey, AUTH_FAIL_IP_LIMIT, AUTH_FAIL_WINDOW_MS).catch(()=>{});
+    } else {
+      consumeRateLimit(failKey, AUTH_FAIL_LIMIT, AUTH_FAIL_WINDOW_MS);
+      consumeRateLimit(ipKey, AUTH_FAIL_IP_LIMIT, AUTH_FAIL_WINDOW_MS);
+    }
     console.warn(`[Device Gateway] ${route} rejected (ip ${ip}): ${reason}`);
     return { ok: false as const, response: new NextResponse('ERROR: UNAUTHORIZED', { status: 401, headers: { 'Content-Type': 'text/plain' } }) };
   };

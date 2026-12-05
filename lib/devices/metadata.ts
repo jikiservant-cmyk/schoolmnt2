@@ -240,10 +240,13 @@ export function isAuthorizedDevice(
 
   if (perDevice.length === 0) return true;
 
-  // 10 residual hardening: global fallback is OFF by default; must be explicitly enabled
+  // 10 residual hardening: global fallback OFF by default after sunset; transition until 2027-03-01
   const fallbackEnabled = opts?.allowGlobalFallback ?? (() => {
     const raw = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').trim().toLowerCase();
-    return raw === 'true' || raw === '1' || raw === 'yes';
+    if (raw === 'true' || raw === '1' || raw === 'yes') return true;
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    const SUNSET_MS = Date.parse('2027-03-01T00:00:00Z');
+    return Number.isFinite(SUNSET_MS) && Date.now() < SUNSET_MS;
   })();
   if (fallbackEnabled) {
     console.warn(

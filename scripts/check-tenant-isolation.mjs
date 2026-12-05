@@ -11,6 +11,12 @@
  *
  * This is a best-effort heuristic; false positives are reviewed manually.
  * Run: npm run check:tenant
+ *
+ * Allowlist: for intentional exceptions (e.g. tenants lookup by code during webhook,
+ * admin_profiles by id) add a comment `// tenant-guard:allow <reason>` on the same
+ * line or within 3 lines above. Legacy hardcoded allowlist below is kept for
+ * backwards-compat but will emit a warning to encourage migration to explicit
+ * annotation. Future code should use the annotation + carry school_id in payload.
  */
 
 import fs from 'fs';
@@ -42,6 +48,7 @@ function walk(dir, out = []) {
 const files = walk(path.join(ROOT, 'app')).concat(walk(path.join(ROOT, 'lib'))).concat(walk(path.join(ROOT, 'utils')));
 
 let violations = [];
+let legacyWarnings = [];
 for (const file of files) {
   const content = fs.readFileSync(file, 'utf8');
   const lines = content.split('\n');
@@ -54,6 +61,8 @@ for (const file of files) {
     if (!TENANT_TABLES.has(table)) continue;
     // Skip if file already uses getOwned* guard or explicit school_id in nearby context
     const ctx = lines.slice(Math.max(0, i - 8), Math.min(lines.length, i + 30)).join('\n');
+    const nearbyForAnnotation = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
+    const hasExplicitAnnotation = /tenant-guard:allow/.test(nearbyForAnnotation) || /tenant-guard:allow/.test(ctx.slice(0, 500));
     const hasGuard = /getOwned|allClassesOwned|validatePushTarget|getOwnedDeviceBySerial|requireSchoolAdmin/.test(ctx) && /school_id|tenant_id/.test(ctx);
     // Explicit filter can be .eq('school_id', ...) or payload `school_id: schoolId` / `school_id: cls.school_id`
     const hasExplicitFilter = /\.eq\(['\"]school_id['\"]|\.eq\(['\"]tenant_id['\"]|\.or\(.*school_id|school_id\s*:\s*(schoolId|cls\.school_id|targetSchoolId|school_id|device\.school_id|schoolId|device\.school_id|cls\.school_id)/.test(ctx);
@@ -68,7 +77,7 @@ for (const file of files) {
     const isOwnIdLookup = /eq\(['\"]id['\"],\s*(school\.id|data\.user\.id|user\.id|studentClassId|schoolId)/.test(ctx) && /requireSchoolAdmin|getOwned|admin_profiles|tenants/.test(ctx);
     const isStaffByAuthUid = table === 'staff_users' && /eq\(['\"]auth_user_id['\"]/.test(ctx);
     const isAdminProfileById = table === 'admin_profiles' && /eq\(['\"]id['\"],\s*(data\.user\.id|user\.id)/.test(ctx);
-    const isClassNameLookupAfterOwned = table === 'classes' && ctx.includes('studentClassId') && ctx.includes('select(\'name\')');
+    const isClassNameLookupAfterOwned = table === 'classes' && ctx.includes('studentClassId') && ctx.includes("select('name')");
     const isTenantById = table === 'tenants' && /eq\(['\"]id['\"]/.test(ctx) && ctx.includes('school.id');
     const isSignupUpsert = file.includes('signup/actions.ts') && table === 'admin_profiles' && ctx.includes('upsert');
     // Allow public.admin_profiles read in auth-guard (service_role + id=uid) and dashboard layout
@@ -83,7 +92,18 @@ for (const file of files) {
       // Mark-attendance kiosk already scoped by school_id via device lookup
       const isKioskScoped = file.includes('mark-attendance') && /school_id/.test(ctx) && /device_id|serial/.test(ctx);
       if (usesAdmin && !isDeviceAuthBySerial && !isKioskScoped) {
+        // If annotated explicitly, count as allowed (new code should use this)
+        if (hasExplicitAnnotation) continue;
         violations.push({ file: path.relative(ROOT, file), line: i + 1, table, snippet: line.trim().slice(0, 120) });
+      }
+    } else if (allowList && !hasGuard && !hasExplicitFilter) {
+      // Legacy allowlist hit — warn to migrate to explicit annotation, but still pass for now
+      if (!hasExplicitAnnotation) {
+        // Only warn once per file:table pattern to avoid noise
+        const warnKey = `${path.relative(ROOT, file)}:${table}`;
+        if (!legacyWarnings.find(w => w.key === warnKey)) {
+          legacyWarnings.push({ key: warnKey, file: path.relative(ROOT, file), table, line: i + 1 });
+        }
       }
     }
   }
@@ -94,8 +114,14 @@ if (violations.length) {
   for (const v of violations) {
     console.error(`  ${v.file}:${v.line} — .from('${v.table}') without school_id/tenant_id — ${v.snippet}`);
   }
-  console.error('\nFix: add .eq(\"school_id\", schoolId) or use getOwned* helper. See lib/tenant.ts and SECURITY_AUDIT.md Part 2.\n');
+  console.error('\nFix: add .eq("school_id", schoolId) or use getOwned* helper. See lib/tenant.ts and SECURITY_AUDIT.md Part 2.\n');
+  console.error('For intentional exceptions, add // tenant-guard:allow <reason> near the query.\n');
   process.exit(1);
 } else {
   console.log('✅ Tenant isolation guard passed — no unscreened service-role queries found.');
+  if (legacyWarnings.length) {
+    console.log(`\nℹ️  ${legacyWarnings.length} legacy allowlist hit(s) without explicit // tenant-guard:allow annotation (still passing, but please migrate):`);
+    for (const w of legacyWarnings) console.log(`  ${w.file}:${w.line} — ${w.table} (add // tenant-guard:allow with reason)`);
+    console.log('');
+  }
 }

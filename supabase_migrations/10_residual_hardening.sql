@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS school.distributed_rate_limits (
   reset_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS idx_distributed_rate_limits_reset_at ON school.distributed_rate_limits (reset_at) WHERE reset_at < now() + interval '1 hour';
+CREATE INDEX IF NOT EXISTS idx_distributed_rate_limits_reset_at ON school.distributed_rate_limits (reset_at);
 
 -- Also in public so Supabase RLS doesn't hide it from REST when needed
 CREATE TABLE IF NOT EXISTS public.distributed_rate_limits (
@@ -217,7 +217,7 @@ CREATE TABLE IF NOT EXISTS public.distributed_rate_limits (
   reset_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS idx_public_distributed_rate_limits_reset_at ON public.distributed_rate_limits (reset_at) WHERE reset_at < now() + interval '1 hour';
+CREATE INDEX IF NOT EXISTS idx_public_distributed_rate_limits_reset_at ON public.distributed_rate_limits (reset_at);
 
 -- Only service_role may write; authenticated may not bypass via REST.
 ALTER TABLE school.distributed_rate_limits ENABLE ROW LEVEL SECURITY;

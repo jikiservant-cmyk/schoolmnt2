@@ -129,9 +129,8 @@ async function verifyTeacherPinScoped(
     return { success: false, error: GENERIC_PIN_ERROR };
   }
 
-  // Race-safe: try DB-level lock check (SELECT ... FOR UPDATE via fn_check_pin_attempt)
-  // Falls back to in-process check if RPC missing (lab DB without 10)
-  let dbLocked = false;
+  // Race-safe: DB-level lock check (SELECT ... FOR UPDATE via fn_check_pin_attempt)
+  // Falls back to in-process column check if RPC missing (lab DB without 10)
   try {
     const { error: lockErr } = await adminClient.rpc('fn_check_pin_attempt' as any, { p_staff_user_id: staffUser.id } as any);
     if (lockErr) {
@@ -139,11 +138,11 @@ async function verifyTeacherPinScoped(
         const mins = staffUser.locked_until ? Math.ceil((new Date(staffUser.locked_until).getTime() - Date.now()) / 60000) : Math.ceil(PIN_LOCK_MS/60000);
         return { success: false, error: `Too many attempts. Locked for ${Math.max(1, mins)} minute(s).` };
       }
-      // ignore other errors (fallback)
+      // ignore other errors → fallback to column check below
     }
   } catch { /* fallback */ }
 
-  if (!dbLocked && staffUser.locked_until && new Date(staffUser.locked_until).getTime() > Date.now()) {
+  if (staffUser.locked_until && new Date(staffUser.locked_until).getTime() > Date.now()) {
     const mins = Math.ceil((new Date(staffUser.locked_until).getTime() - Date.now()) / 60000);
     return { success: false, error: `Too many attempts. Locked for ${mins} minute(s).` };
   }
