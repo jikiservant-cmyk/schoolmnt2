@@ -2,10 +2,6 @@
 
 import dynamic from 'next/dynamic';
 
-const SplashScreen = dynamic(() => import('@/components/SplashScreen'), {
-  ssr: false,
-});
-
 const PwaInstallPrompt = dynamic(() => import('@/components/PwaInstallPrompt'), {
   ssr: false,
 });
@@ -17,7 +13,6 @@ const PwaRegistry = dynamic(() => import('@/components/PwaRegistry'), {
 export default function PwaClientComponents() {
   return (
     <>
-      <SplashScreen />
       <PwaRegistry />
       <PwaInstallPrompt />
     </>
