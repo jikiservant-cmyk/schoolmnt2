@@ -3,6 +3,7 @@ import AddClassForm from './AddClassForm';
 import { GraduationCap, ArrowLeft, BookOpen } from 'lucide-react';
 import Link from 'next/link';
 import CopyLinkButton from './CopyLinkButton';
+import PromoteClassModal from './PromoteClassModal';
 
 export default async function ClassesPage() {
   const supabase = await createClient();
@@ -89,13 +90,12 @@ export default async function ClassesPage() {
         {/* Classes List (8 columns) */}
         <div className="lg:col-span-8 space-y-6">
           <div className="bg-meridian-panel border border-meridian-border rounded-2xl p-6">
-            <div className="pb-3 border-b border-meridian-border mb-4">
-              <h3 className="font-serif text-lg font-medium text-meridian-text-1">
-                Active Inscriptions
-              </h3>
-              <p className="text-[11px] text-meridian-text-3 font-mono mt-0.5">
-                Overview of enrolled classrooms and academic leaders
-              </p>
+            <div className="pb-3 border-b border-meridian-border mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="font-serif text-lg font-medium text-meridian-text-1">Active Inscriptions</h3>
+                <p className="text-[11px] text-meridian-text-3 font-mono mt-0.5">Overview of enrolled classrooms and academic leaders</p>
+              </div>
+              {classes.length > 1 && <PromoteClassModal classes={classes} />}
             </div>
 
             {classes.length === 0 ? (
@@ -124,7 +124,10 @@ export default async function ClassesPage() {
 
                       <div className="flex items-center justify-between text-xs font-mono pt-2 border-t border-meridian-border/50 text-meridian-text-3">
                         <span>Term: {cls.termName}</span>
-                        <CopyLinkButton classId={cls.id} />
+                        <div className="flex items-center gap-2">
+                          <PromoteClassModal classes={classes} preselectedId={cls.id} />
+                          <CopyLinkButton classId={cls.id} />
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -170,7 +173,10 @@ export default async function ClassesPage() {
                             </span>
                           </td>
                           <td className="py-3.5 text-right pl-4">
-                            <CopyLinkButton classId={cls.id} />
+                            <div className="flex items-center justify-end gap-2">
+                              <PromoteClassModal classes={classes} preselectedId={cls.id} />
+                              <CopyLinkButton classId={cls.id} />
+                            </div>
                           </td>
                         </tr>
                       ))}
