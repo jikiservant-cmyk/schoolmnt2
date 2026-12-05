@@ -164,11 +164,16 @@ export default function DeviceLiveList({ devices, classes = [] }: Props) {
           withoutPinCount: res.withoutPinCount || 0,
           candidates: res.candidates
         });
+        // Clear stale error when a valid preview loads
+        if (syncStatus?.isError) setSyncStatus(null);
       } else {
         setCandidatesData(null);
+        // Surface server validation (e.g. class push without classId) — previously swallowed
+        if ((res as any)?.error) setSyncStatus({ msg: (res as any).error, isError: true });
       }
-    } catch {
+    } catch (e: any) {
       setCandidatesData(null);
+      setSyncStatus({ msg: e?.message || 'Failed to load preview', isError: true });
     } finally {
       setIsLoadingCandidates(false);
     }
@@ -842,7 +847,7 @@ export default function DeviceLiveList({ devices, classes = [] }: Props) {
                   id="confirm-push-names-btn"
                   type="button"
                   onClick={handleExecutePush}
-                  disabled={isPushing || isLoadingCandidates || (candidatesData?.withPinCount || 0) === 0}
+                  disabled={isPushing || isLoadingCandidates || (candidatesData?.withPinCount || 0) === 0 || (pushCategory === 'class' && !selectedClassId)}
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-xs font-bold bg-[#007aff] hover:bg-[#0062cc] text-white shadow-md transition disabled:opacity-50 active:scale-[0.98]"
                 >
                   {isPushing ? (
