@@ -7,7 +7,7 @@ export class SupremaBiostarAdapter implements DeviceAdapter {
   readonly protocolFamily = 'BioStar Webhook / JSON';
   readonly defaultEndpoint = '/api/devices/push';
 
-  buildAuthCheck(req: Request, device: DeviceRecord): boolean {
+  buildAuthCheck(req: Request, device: DeviceRecord, opts?: { allowGlobalFallback?: boolean }): boolean {
     const url = new URL(req.url);
     const providedToken = 
       req.headers.get('bs-session-id') ||
@@ -15,7 +15,7 @@ export class SupremaBiostarAdapter implements DeviceAdapter {
       req.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ||
       url.searchParams.get('token');
 
-    return isAuthorizedDevice(providedToken, device);
+    return isAuthorizedDevice(providedToken, device, undefined, opts);
   }
 
   buildHandshakeResponse(device: DeviceRecord): HandshakeResponse {

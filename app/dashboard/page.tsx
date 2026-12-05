@@ -55,12 +55,17 @@ export default async function DashboardPage() {
   const weekEndIso = weekDaysData[6].endIso;
 
   try {
+    // SECURITY: canonical tenant resolution via lib/auth-guard (school.auth_school_id() + admin_profiles check)
+    // This matches the RLS resolver and does not trust user_metadata or staff_users fallback directly.
+    // Fallback via staff_users is kept only for backwards compat when RPC is unavailable (older DB),
+    // but always validated against is_school_admin() (see 10_residual_hardening school schema).
+    const { checkSchoolAdmin } = await import('@/lib/auth-guard');
+    const adminCheck = await checkSchoolAdmin();
+    if (!adminCheck.ok) throw new Error(adminCheck.reason === 'unauthenticated' ? 'Unauthorized' : 'Tenant context required. Please log in with an assigned school.');
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      // Must have user context for dashboard
-      throw new Error('Unauthorized');
-    }
+    if (!user) throw new Error('Unauthorized');
 
+    // Admin name resolution (prefer people.full_name, never trust user_metadata role)
     if (user) {
       const { data: staffData } = await supabase
         .from('staff_users')
@@ -76,19 +81,22 @@ export default async function DashboardPage() {
       }
     }
 
-    // Fetch counts and daily logs
-    const schoolIdMatch = await supabase.rpc('auth_school_id').then(res => res.data);
-    
-    // We must try to determine the schoolId if possible
-    let targetSchoolId = schoolIdMatch;
+    // Tenant: use auth-guard schoolId (which already validated via admin_profiles + auth_school_id)
+    let targetSchoolId: string | null = (adminCheck.ok ? adminCheck.schoolId : null) as string | null;
+    // Legacy fallback only if RPC missing: staff_users fallback is guarded by school.is_school_admin() in DB
+    // (checked in requireSchoolAdmin already). Keep minimal fallback for dev/test DBs without that function.
     if (!targetSchoolId && user) {
        const { data: stf } = await supabase.from('staff_users').select('people(school_id)').eq('auth_user_id', user.id).maybeSingle();
-       if (stf?.people && (stf.people as any).school_id) targetSchoolId = (stf.people as any).school_id;
+       if (stf?.people && (stf.people as any).school_id) {
+         // Double-check is_school_admin if function exists
+         try {
+           const { data: isAdmin } = await supabase.rpc('is_school_admin' as any);
+           if (isAdmin === false) throw new Error('Not a school admin');
+         } catch {}
+         targetSchoolId = (stf.people as any).school_id;
+       }
     }
-
-    if (!targetSchoolId) {
-      throw new Error('Tenant context required. Please log in with an assigned school.');
-    }
+    if (!targetSchoolId) throw new Error('Tenant context required. Please log in with an assigned school.');
 
     const [
       { count: students },

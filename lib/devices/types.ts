@@ -73,8 +73,9 @@ export interface DeviceAdapter {
 
   /**
    * Validates authentication from the incoming request for this device
+   * @param opts.allowGlobalFallback - when false, reject global secret for devices that already have a per-device secret
    */
-  buildAuthCheck(req: Request, device: DeviceRecord): boolean | Promise<boolean>;
+  buildAuthCheck(req: Request, device: DeviceRecord, opts?: { allowGlobalFallback?: boolean }): boolean | Promise<boolean>;
 
   /**
    * Builds the vendor-specific initial handshake / configuration response

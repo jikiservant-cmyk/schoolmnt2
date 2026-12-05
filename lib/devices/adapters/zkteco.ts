@@ -8,7 +8,7 @@ export class ZKTecoAdmsAdapter implements DeviceAdapter {
   readonly protocolFamily = 'ADMS Line Protocol';
   readonly defaultEndpoint = '/iclock/cdata';
 
-  buildAuthCheck(req: Request, device: DeviceRecord): boolean {
+  buildAuthCheck(req: Request, device: DeviceRecord, opts?: { allowGlobalFallback?: boolean }): boolean {
     const url = new URL(req.url);
     const providedToken = 
       req.headers.get('x-device-token') ||
@@ -17,7 +17,7 @@ export class ZKTecoAdmsAdapter implements DeviceAdapter {
       url.searchParams.get('push_token') ||
       url.searchParams.get('PushToken');
 
-    return isAuthorizedDevice(providedToken, device, process.env.ZKTECO_DEVICE_SECRET);
+    return isAuthorizedDevice(providedToken, device, process.env.ZKTECO_DEVICE_SECRET, opts);
   }
 
   buildHandshakeResponse(device: DeviceRecord): HandshakeResponse {

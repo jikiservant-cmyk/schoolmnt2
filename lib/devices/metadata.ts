@@ -221,7 +221,8 @@ function matchesSecret(provided: string, stored: string): boolean {
 export function isAuthorizedDevice(
   providedToken: string | null | undefined,
   device: Pick<DeviceRecord, 'serial_number' | 'school_id'> & { device_secret?: string | null; device_secret_hash?: string | null },
-  globalSecret?: string
+  globalSecret?: string,
+  opts?: { allowGlobalFallback?: boolean }
 ): boolean {
   if (!providedToken || !providedToken.trim()) return false;
   const provided = providedToken.trim();
@@ -239,7 +240,11 @@ export function isAuthorizedDevice(
 
   if (perDevice.length === 0) return true;
 
-  const fallbackEnabled = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').toLowerCase() !== 'false';
+  // 10 residual hardening: global fallback is OFF by default; must be explicitly enabled
+  const fallbackEnabled = opts?.allowGlobalFallback ?? (() => {
+    const raw = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').trim().toLowerCase();
+    return raw === 'true' || raw === '1' || raw === 'yes';
+  })();
   if (fallbackEnabled) {
     console.warn(
       `[Device Auth] Device ${device.serial_number} (school ${device.school_id}) authenticated with the SHARED global secret. ` +

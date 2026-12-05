@@ -7,7 +7,7 @@ export class HikvisionIsapiAdapter implements DeviceAdapter {
   readonly protocolFamily = 'ISAPI REST / JSON';
   readonly defaultEndpoint = '/api/devices/push';
 
-  buildAuthCheck(req: Request, device: DeviceRecord): boolean {
+  buildAuthCheck(req: Request, device: DeviceRecord, opts?: { allowGlobalFallback?: boolean }): boolean {
     const url = new URL(req.url);
     const authHeader = req.headers.get('authorization') || '';
     const tokenHeader = req.headers.get('x-device-token') || '';
@@ -27,7 +27,7 @@ export class HikvisionIsapiAdapter implements DeviceAdapter {
       }
     }
 
-    return isAuthorizedDevice(providedToken, device);
+    return isAuthorizedDevice(providedToken, device, undefined, opts);
   }
 
   buildHandshakeResponse(device: DeviceRecord): HandshakeResponse {

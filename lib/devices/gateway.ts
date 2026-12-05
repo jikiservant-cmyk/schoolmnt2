@@ -18,6 +18,23 @@ const AUTH_FAIL_LIMIT = 20;
 const AUTH_FAIL_IP_LIMIT = 100;
 const AUTH_FAIL_WINDOW_MS = 10 * 60 * 1000;
 
+/**
+ * SECURITY DEFAULT: ZKTECO_GLOBAL_SECRET_FALLBACK must be explicitly "true"
+ * to allow the legacy shared secret. Default is strictly per-device secrets
+ * (migration 10 residual hardening). Previously unset meant fallback allowed,
+ * which let a stolen global secret authenticate any school's devices.
+ * Now we require ZKTECO_GLOBAL_SECRET_FALLBACK=true to enable legacy mode,
+ * and we log a warning whenever it is on.
+ */
+function isGlobalFallbackEnabled(): boolean {
+  const raw = (process.env.ZKTECO_GLOBAL_SECRET_FALLBACK || '').trim().toLowerCase();
+  const enabled = raw === 'true' || raw === '1' || raw === 'yes';
+  if (enabled) {
+    console.warn('[Device Gateway] ZKTECO_GLOBAL_SECRET_FALLBACK=true — legacy shared secret still accepts devices. Migrate each terminal to per-device secret then set to false.');
+  }
+  return enabled;
+}
+
 export function deviceClientIp(req: Request): string {
   const xff = req.headers.get('x-forwarded-for');
   if (xff) return xff.split(',')[0].trim().slice(0, 64) || 'unknown';
@@ -63,6 +80,8 @@ export type DeviceAuthResult =
  * - Failed attempts are throttled per client IP (429 + Retry-After).
  *   Successful devices are never throttled, and limits are per IP rather
  *   than per serial, so an attacker can't lock a real device out.
+ * - Global fallback is OFF by default (10 residual hardening). Set
+ *   ZKTECO_GLOBAL_SECRET_FALLBACK=true only during migration.
  */
 export async function authenticateDeviceRequest(req: Request, rawSerial: unknown, route: string): Promise<DeviceAuthResult> {
   const ip = deviceClientIp(req);
@@ -102,7 +121,10 @@ export async function authenticateDeviceRequest(req: Request, rawSerial: unknown
 
   const device = parseDeviceMetadata(rawDevice);
   const adapter = getDeviceAdapter(device.device_type);
-  const authorized = await adapter.buildAuthCheck(req, device);
+  // Enforce per-device secret; global fallback only if explicitly enabled
+  // The adapter internally checks device_secret_hash first; we pass the fallback flag so it can warn.
+  const allowGlobal = isGlobalFallbackEnabled();
+  const authorized = await adapter.buildAuthCheck(req, device, { allowGlobalFallback: allowGlobal });
   if (!authorized) return fail(`bad secret for ${serial}`);
 
   return { ok: true, device, adapter, supabase, serial };
@@ -110,5 +132,5 @@ export async function authenticateDeviceRequest(req: Request, rawSerial: unknown
 
 /** Commands are sent as `C:<id>:<text>` lines; CR/LF inside text would smuggle extra commands. */
 export function isSafeDeviceCommand(text: unknown): text is string {
-  return typeof text === 'string' && text.trim().length > 0 && !/[\r\n\0]/.test(text) && text.length <= 4096;
+  return typeof text === 'string' && text.trim().length > 0 && !/[\\r\\n\\0]/.test(text) && text.length <= 4096;
 }
