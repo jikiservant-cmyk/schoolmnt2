@@ -79,6 +79,17 @@ body {
   background: #a1a1aa;
 }
 
+/* Na'jiki brand mark — from najiki-finance2 globals.css — CSS-only animated */
+.nj-mark{display:block;overflow:visible}
+.nj-mark .nj-orbit-signal{stroke-dasharray:26 190;stroke-dashoffset:0;opacity:0}
+.nj-mark--animated .nj-float{transform-box:fill-box;transform-origin:center;animation:nj-float 9s ease-in-out infinite}
+.nj-mark--animated .nj-orbit-signal{opacity:1;animation:nj-orbit 4.8s linear infinite}
+.nj-mark--animated .nj-eyes{transform-box:fill-box;transform-origin:center;animation:nj-blink 3.6s ease-in-out infinite}
+@keyframes nj-float{0%,100%{transform:translateY(-6%) rotate(-1.4deg)}50%{transform:translateY(6%) rotate(1.4deg)}}
+@keyframes nj-orbit{0%{stroke-dashoffset:0}100%{stroke-dashoffset:-216}}
+@keyframes nj-blink{0%,100%{transform:scaleY(1)}6%{transform:scaleY(0.14)}11%{transform:scaleY(0.14)}17%{transform:scaleY(1)}45%{transform:scaleY(1)}51%{transform:scaleY(0.14)}56%{transform:scaleY(0.14)}62%{transform:scaleY(1)}}
+@media (prefers-reduced-motion:reduce){.nj-mark--animated .nj-float,.nj-mark--animated .nj-orbit-signal,.nj-mark--animated .nj-eyes{animation:none}.nj-mark--animated .nj-orbit-signal{opacity:0}}
+
 @media print {
   body {
     background: #ffffff !important;
