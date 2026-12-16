@@ -228,7 +228,9 @@ export async function submitClockInAction(deviceUserId: string) {
     }
 
     if (person.role === 'student') {
-      const windowCheck = isWithinAttendanceSmsWindow(attendanceType, now);
+      let _sSet: any = null; let _sRow: any = null;
+      try { const { data: sr } = await adminClient.from('schools').select('settings').eq('id', schoolId).maybeSingle(); _sSet = (sr as any)?.settings; const { data: rr } = await adminClient.from('school_settings').select('check_in_sms_start, check_in_sms_end, check_out_sms_start, check_out_sms_end, restrict_sms_windows').eq('school_id', schoolId).maybeSingle(); _sRow = rr; } catch {}
+      const windowCheck = isWithinAttendanceSmsWindow(attendanceType, now, 'Africa/Kampala', _sSet, _sRow);
 
       if (!windowCheck.allowed) {
         console.log(`[Manual Attendance] Attendance recorded for ${person.full_name}, but SMS skipped: ${windowCheck.reason}`);

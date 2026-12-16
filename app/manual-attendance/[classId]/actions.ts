@@ -258,7 +258,16 @@ export async function getStudentsForClass(classId: string) {
   }
 
   if (!students || students.length === 0) {
-    return { students: [], activeWindowMode: getCurrentAttendanceWindowMode() };
+    // flexible switchover per school
+    let _sw: string | undefined;
+    try {
+      const adminC = (await import('@/utils/supabase/admin')).createAdminClient();
+      const { data: sr } = await adminC.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+      const { parseAfternoonSwitchover } = await import('@/lib/school-settings');
+      const { data: rr } = await adminC.from('school_settings').select('afternoon_switchover_time').eq('school_id', schoolId).maybeSingle();
+      _sw = parseAfternoonSwitchover((sr as any)?.settings, rr as any);
+    } catch {}
+    return { students: [], activeWindowMode: getCurrentAttendanceWindowMode(new Date(), 'Africa/Kampala', _sw) };
   }
 
   // Fetch today's attendance logs in EAT for these students
@@ -321,9 +330,17 @@ export async function getStudentsForClass(classId: string) {
     };
   });
 
+  let _sw2: string | undefined;
+  try {
+    const adminC2 = (await import('@/utils/supabase/admin')).createAdminClient();
+    const { data: sr2 } = await adminC2.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+    const { parseAfternoonSwitchover: pSw } = await import('@/lib/school-settings');
+    const { data: rr2 } = await adminC2.from('school_settings').select('afternoon_switchover_time').eq('school_id', schoolId).maybeSingle();
+    _sw2 = pSw((sr2 as any)?.settings, rr2 as any);
+  } catch {}
   return { 
     students: enrichedStudents,
-    activeWindowMode: getCurrentAttendanceWindowMode()
+    activeWindowMode: getCurrentAttendanceWindowMode(new Date(), 'Africa/Kampala', _sw2)
   };
 }
 
@@ -527,7 +544,10 @@ export async function submitClassAttendance(
         
 
         if (notificationsToSend.length > 0) {
-          const windowCheck = isWithinAttendanceSmsWindow(attendanceType, now);
+          // Flexible SMS window per school (was hardcoded 05:00-09:00 / 16:00-22:00)
+          let _smsSettings: any = null; let _smsRow: any = null;
+          try { const { data: r } = await adminClient.from('schools').select('settings').eq('id', cls.school_id).maybeSingle(); _smsSettings = (r as any)?.settings || null; const { data: rr } = await adminClient.from('school_settings').select('check_in_sms_start, check_in_sms_end, check_out_sms_start, check_out_sms_end, restrict_sms_windows').eq('school_id', cls.school_id).maybeSingle(); _smsRow = rr; } catch {}
+          const windowCheck = isWithinAttendanceSmsWindow(attendanceType, now, 'Africa/Kampala', _smsSettings, _smsRow);
 
           if (!windowCheck.allowed) {
             console.log(`[Class Manual Attendance] Recorded attendance for ${presentLogs.length} students, but SMS dispatch skipped: ${windowCheck.reason}`);
