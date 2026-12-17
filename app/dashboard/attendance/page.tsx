@@ -65,6 +65,7 @@ export default function AttendancePage() {
 
   useEffect(() => {
     loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateFilter]);
 
   // Poll for balance updates when waiting for Mobile Money PIN confirmation

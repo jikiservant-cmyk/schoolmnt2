@@ -293,15 +293,14 @@ export async function processAttendanceEvents(
   // Afternoon switchover: before 13:00 = check_in, after = check_out (matches DB trigger school.set_attendance_daily_slot)
   let switchover = '13:00';
   let switchoverMinutes = 13 * 60;
+  let schoolSettingsRow: any = null;
   try {
     const { parseAfternoonSwitchover } = await import('@/lib/school-settings');
-    // Fetch dedicated school_settings row if exists (live DB has it)
-    let ssRow: any = null;
     try {
-      const { data } = await supabase.from('school_settings').select('afternoon_switchover_time').eq('school_id', device.school_id).maybeSingle();
-      ssRow = data;
+      const { data } = await supabase.from('school_settings').select('afternoon_switchover_time, check_in_sms_start, check_in_sms_end, check_out_sms_start, check_out_sms_end, restrict_sms_windows').eq('school_id', device.school_id).maybeSingle();
+      schoolSettingsRow = data;
     } catch {}
-    switchover = parseAfternoonSwitchover(schoolSettings, ssRow);
+    switchover = parseAfternoonSwitchover(schoolSettings, schoolSettingsRow);
     const [sh, sm] = switchover.split(':').map(Number);
     switchoverMinutes = sh * 60 + sm;
   } catch {}
@@ -420,9 +419,14 @@ export async function processAttendanceEvents(
       class_name_at_time: item.person.classes?.name || (item.person.role === 'teacher' ? 'Faculty Member' : null)
     });
 
-    // Check parent SMS notifications for students
+    // Check parent SMS notifications for students — flexible window per school (was hardcoded 05:00-09:00 / 16:00-22:00)
+    // If sms_enabled=false (app-only mode), never queue
     if (item.person.role === 'student') {
-      const windowCheck = isWithinAttendanceSmsWindow(attendanceType, item.logDate, timeZone);
+      try {
+        const { parseSmsEnabled } = await import('@/lib/school-settings');
+        if (!parseSmsEnabled(schoolSettings, schoolSettingsRow)) continue;
+      } catch {}
+      const windowCheck = isWithinAttendanceSmsWindow(attendanceType, item.logDate, timeZone, schoolSettings, schoolSettingsRow);
       if (windowCheck.allowed) {
         validStudentRecords.push({
           ...item,
