@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
-import { Clock, Save, CheckCircle2, AlertCircle, Timer, ArrowLeftRight, MessageSquare } from 'lucide-react';
+import { Clock, Save, CheckCircle2, AlertCircle, Timer, ArrowLeftRight, MessageSquare, Home } from 'lucide-react';
 import { updateLateCutoffAction } from './actions';
 import { useRouter } from 'next/navigation';
 
@@ -17,6 +17,7 @@ export default function SettingsForm({
   initialSwitchover,
   initialSmsWindows,
   initialRestrictSms,
+  initialIsHostel,
   schoolName,
 }: {
   initialLateCutoff: string;
@@ -25,6 +26,7 @@ export default function SettingsForm({
   initialSwitchover: string;
   initialSmsWindows: { checkInStart: string; checkInEnd: string; checkOutStart: string; checkOutEnd: string };
   initialRestrictSms: boolean;
+  initialIsHostel: boolean;
   schoolName: string;
 }) {
   const router = useRouter();
@@ -37,6 +39,7 @@ export default function SettingsForm({
   const [smsOutStart, setSmsOutStart] = useState(initialSmsWindows.checkOutStart);
   const [smsOutEnd, setSmsOutEnd] = useState(initialSmsWindows.checkOutEnd);
   const [restrictSms, setRestrictSms] = useState(initialRestrictSms);
+  const [isHostel, setIsHostel] = useState(initialIsHostel);
   const [msg, setMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -85,6 +88,17 @@ export default function SettingsForm({
     });
   };
 
+  const handleHostelMode = (e: React.FormEvent) => {
+    e.preventDefault(); setMsg(null);
+    const fd = new FormData(); fd.set('isHostel', isHostel ? 'true' : 'false');
+    startTransition(async () => {
+      const mod = await import('./actions'); const fn = (mod as any).updateHostelModeAction;
+      const res = await fn(fd);
+      if ((res as any)?.error) setMsg({ text: (res as any).error, isError: true });
+      else { setMsg({ text: (res as any).message }); router.refresh(); }
+    });
+  };
+
   const handleSmsWindows = (e: React.FormEvent) => {
     e.preventDefault(); setMsg(null);
     const fd = new FormData();
@@ -101,6 +115,26 @@ export default function SettingsForm({
 
   return (
     <div className="space-y-6">
+      <form onSubmit={handleHostelMode} className="space-y-3 p-4 bg-white border border-meridian-border rounded-xl">
+        <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-meridian-text-2">
+          <Home className="w-3.5 h-3.5 text-meridian-gold" />
+          Hostel Mode
+        </div>
+        <p className="text-xs text-meridian-text-3 font-mono leading-relaxed">
+          Schools use <strong className="text-meridian-text-1">Classes / Students / Teachers</strong>. Hostels use <strong className="text-meridian-text-1">Blocks / Rooms / Residents / Wardens</strong>. Same DB, just re-labeled — no data loss, toggle anytime.
+        </p>
+        <label className="flex items-center gap-2 text-xs font-mono text-meridian-text-2 bg-meridian-panel border border-meridian-border px-3 py-2 rounded-lg cursor-pointer w-fit">
+          <input type="checkbox" checked={isHostel} onChange={(e) => setIsHostel(e.target.checked)} className="w-4 h-4" />
+          This is a Hostel (not a day school)
+        </label>
+        <div className="flex items-center gap-3">
+          <button type="submit" disabled={isPending} className="inline-flex items-center gap-2 px-4 py-2 bg-meridian-gold hover:bg-meridian-gold-dim text-white rounded-lg text-xs font-mono font-semibold transition disabled:opacity-50">
+            <Save className="w-3.5 h-3.5" />{isPending ? 'Saving…' : 'Save mode'}
+          </button>
+          <span className="text-[11px] font-mono text-meridian-text-3">Current: <strong className="text-meridian-text-1">{initialIsHostel ? 'Hostel' : 'School'}</strong> • Gate windows e.g. 06:00-09:00 gate-out, 18:00-23:00 gate-in for hostels.</span>
+        </div>
+      </form>
+
       <form onSubmit={handleLateCutoff} className="space-y-4">
         <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-meridian-text-2">
           <Clock className="w-3.5 h-3.5 text-meridian-gold" />

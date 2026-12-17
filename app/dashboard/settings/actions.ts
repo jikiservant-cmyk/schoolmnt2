@@ -104,6 +104,24 @@ export async function updateSwitchoverAction(formData: FormData) {
   } catch (e: any) { return { error: e?.message || 'Failed to save' }; }
 }
 
+export async function updateHostelModeAction(formData: FormData) {
+  const raw = (formData.get('isHostel') as string)?.trim() || '';
+  const isHostel = raw === 'true' || raw === '1' || raw === 'on';
+  try {
+    const { schoolId } = await requireSchoolAdmin();
+    const supabase = await createClient();
+    const { data: current } = await supabase.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+    const prev = (current as any)?.settings || {};
+    const nextSettings = { ...prev, is_hostel: isHostel };
+    const admin = createAdminClient();
+    const { error } = await admin.from('schools').update({ settings: nextSettings }).eq('id', schoolId);
+    if (error) return { error: error.message };
+    revalidatePath('/dashboard/settings');
+    revalidatePath('/dashboard');
+    return { success: true, message: isHostel ? 'Switched to Hostel mode — rooms/residents/wardens.' : 'Switched to School mode — classes/students/teachers.' };
+  } catch (e: any) { return { error: e?.message || 'Failed to save' }; }
+}
+
 export async function updateSmsWindowsAction(formData: FormData) {
   const get = (k: string) => (formData.get(k) as string)?.trim() || '';
   const cis = normalizeSwitchover(get('smsCheckInStart'));

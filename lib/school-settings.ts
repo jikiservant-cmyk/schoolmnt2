@@ -166,3 +166,26 @@ export function parseRestrictSmsWindows(settings: any, schoolSettingsRow?: any):
   if (schoolSettingsRow?.restrict_sms_windows != null) return !!schoolSettingsRow.restrict_sms_windows;
   return true; // default: restrict to window
 }
+
+// ---- Hostel mode ----
+// A "school" can be a day school or a hostel. Hostels reuse the same tables:
+// school = hostel, class = block/room, student = resident, teacher = warden.
+// Stored as schools.settings.is_hostel (bool) + schools.extra_settings.is_hostel fallback.
+export const DEFAULT_IS_HOSTEL = false as const;
+export function parseIsHostel(settings: any, extraSettings?: any): boolean {
+  const raw = settings?.is_hostel ?? settings?.isHostel ?? extraSettings?.is_hostel ?? extraSettings?.isHostel ?? null;
+  if (raw == null) return DEFAULT_IS_HOSTEL;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') return raw.toLowerCase() === 'true' || raw === '1' || raw.toLowerCase() === 'hostel';
+  return !!raw;
+}
+export function hostelLabels(isHostel: boolean) {
+  if (!isHostel) return {
+    school: 'School', schools: 'Schools', clazz: 'Class', clazzes: 'Classes', clazzLower: 'class', student: 'Student', students: 'Students', teacher: 'Teacher', teachers: 'Teachers', person: 'Pupil',
+    schoolLower: 'school', clazzPluralLower: 'classes'
+  };
+  return {
+    school: 'Hostel', schools: 'Hostels', clazz: 'Block / Room', clazzes: 'Blocks / Rooms', clazzLower: 'room', student: 'Resident', students: 'Residents', teacher: 'Warden', teachers: 'Wardens', person: 'Resident',
+    schoolLower: 'hostel', clazzPluralLower: 'rooms'
+  };
+}
