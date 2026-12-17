@@ -420,7 +420,12 @@ export async function processAttendanceEvents(
     });
 
     // Check parent SMS notifications for students — flexible window per school (was hardcoded 05:00-09:00 / 16:00-22:00)
+    // If sms_enabled=false (app-only mode), never queue
     if (item.person.role === 'student') {
+      try {
+        const { parseSmsEnabled } = await import('@/lib/school-settings');
+        if (!parseSmsEnabled(schoolSettings, schoolSettingsRow)) continue;
+      } catch {}
       const windowCheck = isWithinAttendanceSmsWindow(attendanceType, item.logDate, timeZone, schoolSettings, schoolSettingsRow);
       if (windowCheck.allowed) {
         validStudentRecords.push({

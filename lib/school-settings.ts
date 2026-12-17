@@ -167,6 +167,22 @@ export function parseRestrictSmsWindows(settings: any, schoolSettingsRow?: any):
   return true; // default: restrict to window
 }
 
+// ---- SMS enabled (app-only mode) ----
+// Per-school kill switch: true = App + SMS, false = App only (no queue, no charge)
+// Stored as schools.settings.sms_enabled (bool) default true, fallback to school_settings.sms_enabled
+export const DEFAULT_SMS_ENABLED = true as const;
+export function parseSmsEnabled(settings: any, schoolSettingsRow?: any): boolean {
+  const raw = settings?.sms_enabled ?? settings?.smsEnabled ?? settings?.enable_sms ?? null;
+  if (raw != null) {
+    if (typeof raw === 'boolean') return raw;
+    if (typeof raw === 'string') return raw.toLowerCase() === 'true' || raw === '1' || raw.toLowerCase() === 'on';
+    return !!raw;
+  }
+  if (schoolSettingsRow?.sms_enabled != null) return !!schoolSettingsRow.sms_enabled;
+  if (schoolSettingsRow?.enable_sms != null) return !!schoolSettingsRow.enable_sms;
+  return DEFAULT_SMS_ENABLED;
+}
+
 // ---- Hostel mode ----
 // A "school" can be a day school or a hostel. Hostels reuse the same tables:
 // school = hostel, class = block/room, student = resident, teacher = warden.

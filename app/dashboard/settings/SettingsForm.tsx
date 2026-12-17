@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
-import { Clock, Save, CheckCircle2, AlertCircle, Timer, ArrowLeftRight, MessageSquare, Home } from 'lucide-react';
+import { Clock, Save, CheckCircle2, AlertCircle, Timer, ArrowLeftRight, MessageSquare, Home, BellOff, Bell } from 'lucide-react';
 import { updateLateCutoffAction } from './actions';
 import { useRouter } from 'next/navigation';
 
@@ -18,6 +18,7 @@ export default function SettingsForm({
   initialSmsWindows,
   initialRestrictSms,
   initialIsHostel,
+  initialSmsEnabled,
   schoolName,
 }: {
   initialLateCutoff: string;
@@ -27,6 +28,7 @@ export default function SettingsForm({
   initialSmsWindows: { checkInStart: string; checkInEnd: string; checkOutStart: string; checkOutEnd: string };
   initialRestrictSms: boolean;
   initialIsHostel: boolean;
+  initialSmsEnabled: boolean;
   schoolName: string;
 }) {
   const router = useRouter();
@@ -40,6 +42,7 @@ export default function SettingsForm({
   const [smsOutEnd, setSmsOutEnd] = useState(initialSmsWindows.checkOutEnd);
   const [restrictSms, setRestrictSms] = useState(initialRestrictSms);
   const [isHostel, setIsHostel] = useState(initialIsHostel);
+  const [smsEnabled, setSmsEnabled] = useState(initialSmsEnabled);
   const [msg, setMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -99,6 +102,17 @@ export default function SettingsForm({
     });
   };
 
+  const handleSmsEnabled = (e: React.FormEvent) => {
+    e.preventDefault(); setMsg(null);
+    const fd = new FormData(); fd.set('smsEnabled', smsEnabled ? 'true' : 'false');
+    startTransition(async () => {
+      const mod = await import('./actions'); const fn = (mod as any).updateSmsEnabledAction;
+      const res = await fn(fd);
+      if ((res as any)?.error) setMsg({ text: (res as any).error, isError: true });
+      else { setMsg({ text: (res as any).message }); router.refresh(); }
+    });
+  };
+
   const handleSmsWindows = (e: React.FormEvent) => {
     e.preventDefault(); setMsg(null);
     const fd = new FormData();
@@ -132,6 +146,26 @@ export default function SettingsForm({
             <Save className="w-3.5 h-3.5" />{isPending ? 'Saving…' : 'Save mode'}
           </button>
           <span className="text-[11px] font-mono text-meridian-text-3">Current: <strong className="text-meridian-text-1">{initialIsHostel ? 'Hostel' : 'School'}</strong> • Gate windows e.g. 06:00-09:00 gate-out, 18:00-23:00 gate-in for hostels.</span>
+        </div>
+      </form>
+
+      <form onSubmit={handleSmsEnabled} className="space-y-3 p-4 bg-amber-50/60 border border-amber-200 rounded-xl">
+        <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-amber-800">
+          {smsEnabled ? <Bell className="w-3.5 h-3.5 text-amber-600" /> : <BellOff className="w-3.5 h-3.5 text-amber-600" />}
+          SMS Messages — App Only or App + SMS?
+        </div>
+        <p className="text-xs text-meridian-text-3 font-mono leading-relaxed">
+          <strong className="text-meridian-text-1">ON</strong> = attendance logs + SMS to parents (costs per SMS). <strong className="text-meridian-text-1">OFF</strong> = logs only in app, no queue, no charge. Hostels often want OFF for gate, schools ON.
+        </p>
+        <label className="flex items-center gap-2 text-xs font-mono text-meridian-text-2 bg-white border border-meridian-border px-3 py-2 rounded-lg cursor-pointer w-fit">
+          <input type="checkbox" checked={smsEnabled} onChange={(e) => setSmsEnabled(e.target.checked)} className="w-4 h-4" />
+          Send SMS to parents
+        </label>
+        <div className="flex items-center gap-3">
+          <button type="submit" disabled={isPending} className="inline-flex items-center gap-2 px-4 py-2 bg-meridian-gold hover:bg-meridian-gold-dim text-white rounded-lg text-xs font-mono font-semibold transition disabled:opacity-50">
+            <Save className="w-3.5 h-3.5" />{isPending ? 'Saving…' : smsEnabled ? 'Keep SMS ON' : 'Turn SMS OFF'}
+          </button>
+          <span className="text-[11px] font-mono text-meridian-text-3">Current: <strong className={smsEnabled ? 'text-emerald-700' : 'text-amber-700'}>{initialSmsEnabled ? 'App + SMS' : 'App only'}</strong> • No code change, just this toggle.</span>
         </div>
       </form>
 

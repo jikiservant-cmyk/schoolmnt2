@@ -544,9 +544,10 @@ export async function submitClassAttendance(
         
 
         if (notificationsToSend.length > 0) {
-          // Flexible SMS window per school (was hardcoded 05:00-09:00 / 16:00-22:00)
+          // Flexible SMS window per school + app-only toggle (sms_enabled false = no queue)
           let _smsSettings: any = null; let _smsRow: any = null;
-          try { const { data: r } = await adminClient.from('schools').select('settings').eq('id', cls.school_id).maybeSingle(); _smsSettings = (r as any)?.settings || null; const { data: rr } = await adminClient.from('school_settings').select('check_in_sms_start, check_in_sms_end, check_out_sms_start, check_out_sms_end, restrict_sms_windows').eq('school_id', cls.school_id).maybeSingle(); _smsRow = rr; } catch {}
+          try { const { data: r } = await adminClient.from('schools').select('settings').eq('id', cls.school_id).maybeSingle(); _smsSettings = (r as any)?.settings || null; const { data: rr } = await adminClient.from('school_settings').select('check_in_sms_start, check_in_sms_end, check_out_sms_start, check_out_sms_end, restrict_sms_windows, sms_enabled').eq('school_id', cls.school_id).maybeSingle(); _smsRow = rr; } catch {}
+          try { const { parseSmsEnabled } = await import('@/lib/school-settings'); if (!parseSmsEnabled(_smsSettings, _smsRow)) { console.log(`[Class Manual Attendance] SMS OFF for ${cls.school_id} — app only, skipped ${notificationsToSend.length} messages`); } else {
           const windowCheck = isWithinAttendanceSmsWindow(attendanceType, now, 'Africa/Kampala', _smsSettings, _smsRow);
 
           if (!windowCheck.allowed) {
@@ -584,6 +585,8 @@ export async function submitClassAttendance(
             }
             const { queued, duplicates } = await queueNotifications(adminClient, smsRows);
             console.log(`[Class Manual Attendance] Queued ${queued} SMS notifications for ${attendanceType} at ${timestampStr} EAT${duplicates ? ` (${duplicates} already queued today, skipped)` : ''}`);
+          } }} catch (e) {
+            // sms_enabled check outer try already handled
           }
         }
       }

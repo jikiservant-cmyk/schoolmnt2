@@ -4,7 +4,7 @@ import { createClient } from '@/utils/supabase/server';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { requireSchoolAdmin } from '@/lib/auth-guard';
 import { revalidatePath } from 'next/cache';
-import { normalizeLateCutoff, DEFAULT_LATE_CUTOFF, parseAttendanceCooldown, DEFAULT_ATTENDANCE_COOLDOWN_SECONDS, parseAttendanceOncePerDay, normalizeSwitchover, DEFAULT_AFTERNOON_SWITCHOVER, parseSmsWindows, parseRestrictSmsWindows } from '@/lib/school-settings';
+import { normalizeLateCutoff, DEFAULT_LATE_CUTOFF, parseAttendanceCooldown, DEFAULT_ATTENDANCE_COOLDOWN_SECONDS, parseAttendanceOncePerDay, normalizeSwitchover, DEFAULT_AFTERNOON_SWITCHOVER, parseSmsWindows, parseRestrictSmsWindows, parseSmsEnabled } from '@/lib/school-settings';
 
 export async function getSchoolSettingsAction() {
   try {
@@ -18,11 +18,12 @@ export async function getSchoolSettingsAction() {
     const oncePerDay = parseAttendanceOncePerDay(s);
     // also fetch school_settings row for switchover/sms if exists
     let ssRow: any = null;
-    try { const { data: r } = await admin.from('school_settings').select('afternoon_switchover_time, check_in_sms_start, check_in_sms_end, check_out_sms_start, check_out_sms_end, restrict_sms_windows').eq('school_id', schoolId).maybeSingle(); ssRow = r; } catch {}
+    try { const { data: r } = await admin.from('school_settings').select('afternoon_switchover_time, check_in_sms_start, check_in_sms_end, check_out_sms_start, check_out_sms_end, restrict_sms_windows, sms_enabled').eq('school_id', schoolId).maybeSingle(); ssRow = r; } catch {}
     const switchover = normalizeSwitchover(s?.afternoon_switchover_time ?? s?.afternoonSwitchoverTime) || (ssRow?.afternoon_switchover_time ? normalizeSwitchover(ssRow.afternoon_switchover_time) || DEFAULT_AFTERNOON_SWITCHOVER : DEFAULT_AFTERNOON_SWITCHOVER);
     const smsWindows = parseSmsWindows(s, ssRow);
     const restrictSms = parseRestrictSmsWindows(s, ssRow);
-    return { school: data, lateCutoff, cooldown, oncePerDay, switchover, smsWindows, restrictSms, ssRow };
+    const smsEnabled = parseSmsEnabled(s, ssRow);
+    return { school: data, lateCutoff, cooldown, oncePerDay, switchover, smsWindows, restrictSms, smsEnabled, ssRow };
   } catch (e: any) {
     return { error: e?.message || 'Failed to load settings' };
   }
@@ -151,5 +152,27 @@ export async function updateSmsWindowsAction(formData: FormData) {
     } catch {}
     revalidatePath('/dashboard/settings');
     return { success: true, message: `Saved! SMS windows: in ${cis}-${cie}, out ${cos}-${coe} ${restrict ? '(restricted)' : '(always send)'}.` };
+  } catch (e: any) { return { error: e?.message || 'Failed to save' }; }
+}
+
+export async function updateSmsEnabledAction(formData: FormData) {
+  const raw = (formData.get('smsEnabled') as string)?.trim() || '';
+  const enabled = raw === 'true' || raw === '1' || raw === 'on';
+  try {
+    const { schoolId } = await requireSchoolAdmin();
+    const supabase = await createClient();
+    const { data: current } = await supabase.from('schools').select('settings').eq('id', schoolId).maybeSingle();
+    const prev = (current as any)?.settings || {};
+    const nextSettings = { ...prev, sms_enabled: enabled };
+    const admin = createAdminClient();
+    const { error } = await admin.from('schools').update({ settings: nextSettings }).eq('id', schoolId);
+    if (error) return { error: error.message };
+    try {
+      const { data: existing } = await admin.from('school_settings').select('school_id').eq('school_id', schoolId).maybeSingle();
+      if (existing) await admin.from('school_settings').update({ sms_enabled: enabled }).eq('school_id', schoolId);
+      else await admin.from('school_settings').insert({ school_id: schoolId, sms_enabled: enabled });
+    } catch {}
+    revalidatePath('/dashboard/settings');
+    return { success: true, message: enabled ? 'SMS ON — parents will get arrival/departure messages.' : 'SMS OFF — app only, no messages sent (no charge).' };
   } catch (e: any) { return { error: e?.message || 'Failed to save' }; }
 }
